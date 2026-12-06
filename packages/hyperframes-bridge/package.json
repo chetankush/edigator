@@ -1,0 +1,16 @@
+{
+  "name": "@editor/hyperframes-bridge",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./export": "./src/export.ts"
+  },
+  "dependencies": {
+    "@editor/schema": "workspace:*",
+    "hyperframes": "0.10.10",
+    "@editor/cartridges": "workspace:*",
+    "@editor/sound-engine": "workspace:*"
+  }
+}

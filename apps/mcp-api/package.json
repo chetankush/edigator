@@ -1,0 +1,21 @@
+{
+  "name": "@editor/mcp-api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts"
+  },
+  "dependencies": {
+    "@editor/cartridges": "workspace:*",
+    "@editor/hyperframes-bridge": "workspace:*",
+    "@editor/ingest": "workspace:*",
+    "@editor/schema": "workspace:*",
+    "@editor/sound-engine": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "express": "^5.2.1",
+    "jose": "6.2.19",
+    "zod": "^4.1.0",
+    "@hyperframes/player": "0.10.10"
+  }
+}

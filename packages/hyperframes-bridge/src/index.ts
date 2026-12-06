@@ -1,0 +1,213 @@
+// Turns a project.json into a HyperFrames project folder and drives the HyperFrames CLI
+// (check, snapshot, render). The CLI is the engine; this file only writes HTML and runs it.
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { copyFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import {
+  ProjectManifest,
+  duplicateClipIds,
+  projectEndFrame,
+  type ShotClip,
+  type StylePack,
+} from "@editor/schema";
+import { VENDOR_FILES, renderCartridge } from "@editor/cartridges";
+import { CAPTIONS_ID, captionsScene } from "./captions.ts";
+
+const run = promisify(execFile);
+const HF_BIN = fileURLToPath(new URL("../node_modules/.bin/hyperframes", import.meta.url));
+// No telemetry, update checks or surprise installs from inside the editor.
+export const HF_BIN_PATH = HF_BIN;
+export const HF_ENV = {
+  ...process.env,
+  HYPERFRAMES_NO_TELEMETRY: "1",
+  DO_NOT_TRACK: "1",
+  HYPERFRAMES_NO_UPDATE_CHECK: "1",
+  HYPERFRAMES_NO_AUTO_INSTALL: "1",
+  HYPERFRAMES_NO_CAPTURE_DOTENV: "1",
+};
+
+const sec = (frames: number, fps: number) => +(frames / fps).toFixed(4);
+
+export function stylePackOf(p: ProjectManifest): StylePack | undefined {
+  return p.stylePacks.find((s) => s.id === p.config.stylePackId);
+}
+
+export function stylePackCss(pack: StylePack | undefined): string {
+  if (!pack) return "";
+  const vars = Object.entries(pack.tokens).map(([k, v]) => `--${k}: ${v};`).join(" ");
+  return `:root { ${vars} }`;
+}
+
+/** Cache key for one shot's render (plan §3): same inputs, same pixels. */
+export function shotHash(shot: ShotClip, p: ProjectManifest): string {
+  const { fps, width, height } = p.config;
+  return createHash("sha256")
+    .update(JSON.stringify([
+      shot.mode, shot.cartridgeId ?? null, shot.props ?? null, shot.htmlSource ?? null,
+      shot.durationFrames, fps, width, height, stylePackOf(p)?.tokens ?? null,
+    ]))
+    .digest("hex");
+}
+
+/** Problems an agent can fix in its scene HTML, before we spend a Chrome run on it. */
+export function sceneProblems(shot: ShotClip): string[] {
+  if (shot.mode !== "hyperframes_html") return [];
+  const html = shot.htmlSource ?? "";
+  const out: string[] = [];
+  if (!/^\s*<template>[\s\S]*<\/template>\s*$/.test(html)) out.push("the scene must be one <template>…</template> block");
+  if (!html.includes(`data-composition-id="${shot.id}"`)) out.push(`the scene root needs id="root" and data-composition-id="${shot.id}"`);
+  if (!html.includes(`__timelines["${shot.id}"]`)) out.push(`register the paused timeline as window.__timelines["${shot.id}"] = tl`);
+  return out.map((m) => `shot ${shot.id}: ${m}`);
+}
+
+export function assetFile(id: string, path: string): string {
+  const ext = extname(path).toLowerCase().replace(/[^.a-z0-9]/g, "");
+  return `assets/${id}${ext}`;
+}
+
+const RESERVED_IDS = new Set(["main", "root", CAPTIONS_ID]);
+
+/** The scene file for a shot: the agent's HTML, or the cartridge rendered from its props. */
+export function shotHtml(shot: ShotClip, p: ProjectManifest): { html: string; vendor: readonly string[] } {
+  if (shot.mode === "hyperframes_html") return { html: shot.htmlSource!, vendor: [] };
+  const { fps, width, height } = p.config;
+  return renderCartridge(shot.cartridgeId!, shot.props, {
+    shotId: shot.id, width, height, fps, durationSec: shot.durationFrames / fps,
+    assetSrc: (id) => {
+      const a = p.assets[id];
+      if (!a) throw new Error(`shot ${shot.id}: unknown asset ${id}`);
+      return assetFile(a.id, a.path);
+    },
+  });
+}
+
+/** Write <dir>/index.html, compositions/*.html and assets/. Throws on an invalid project. */
+export async function writeProject(input: unknown, dir: string): Promise<ProjectManifest> {
+  const p = ProjectManifest.parse(input);
+  const dups = duplicateClipIds(p);
+  if (dups.length) throw new Error(`clip ids must be unique across tracks: ${dups.join(", ")}`);
+  const problems = p.tracks.animation.flatMap(sceneProblems);
+  for (const c of [...p.tracks.video, ...p.tracks.animation, ...p.tracks.audio]) {
+    if (RESERVED_IDS.has(c.id)) problems.push(`clip id "${c.id}" is reserved`);
+  }
+  for (const c of [...p.tracks.video, ...p.tracks.audio]) {
+    if (!p.assets[c.assetId]) problems.push(`clip ${c.id}: unknown asset ${c.assetId}`);
+  }
+  if (problems.length) throw new Error(problems.join("\n"));
+
+  const { fps, width, height } = p.config;
+  const s = (f: number) => sec(f, fps);
+  const end = projectEndFrame(p);
+  if (end === 0) throw new Error("the project has no clips");
+
+  // Render every scene first: a bad cartridge prop fails before anything is written.
+  const scenes = p.tracks.animation.map((shot) => ({ shot, ...shotHtml(shot, p) }));
+  const vendors = [...new Set(scenes.flatMap((x) => x.vendor))];
+  const captionsOn = p.tracks.captions.enabled && p.tracks.captions.words.length > 0;
+
+  await rm(join(dir, "compositions"), { recursive: true, force: true });
+  await mkdir(join(dir, "compositions"), { recursive: true });
+  await mkdir(join(dir, "assets", "vendor"), { recursive: true });
+
+  for (const a of Object.values(p.assets)) {
+    const dest = join(dir, assetFile(a.id, a.path));
+    const [src, have] = await Promise.all([stat(a.path), stat(dest).catch(() => null)]);
+    if (!have || have.size !== src.size || have.mtimeMs < src.mtimeMs) await copyFile(a.path, dest);
+  }
+  for (const v of vendors) await copyFile(VENDOR_FILES[v], join(dir, "assets", "vendor", `${v}.min.js`));
+
+  const fill = `position:absolute;left:0;top:0;width:${width}px;height:${height}px`;
+  const videos = p.tracks.video.map((c) => {
+    const a = p.assets[c.assetId];
+    const timing = `data-start="${s(c.startFrame)}" data-duration="${s(c.durationFrames)}" data-track-index="0"`;
+    if (a.kind === "image") return `<img id="${c.id}" class="clip" src="${assetFile(a.id, a.path)}" ${timing} alt="" style="${fill};object-fit:cover;z-index:1">`;
+    const sound = c.hasAudio ? 'data-has-audio="true"' : "muted";
+    return `<video id="${c.id}" class="clip" src="${assetFile(a.id, a.path)}" ${timing} data-media-start="${s(c.mediaStartFrame)}" ${sound} playsinline style="${fill};object-fit:contain;z-index:1"></video>`;
+  });
+  const shots = p.tracks.animation.map(
+    (c, i) => `<div id="${c.id}" data-composition-id="${c.id}" data-composition-src="compositions/${c.id}.html" data-start="${s(c.startFrame)}" data-duration="${s(c.durationFrames)}" data-track-index="1" data-track-kind="graphics" data-width="${width}" data-height="${height}" style="z-index:${2 + i}"></div>`,
+  );
+  const captions = captionsOn
+    ? [`<div id="${CAPTIONS_ID}" data-composition-id="${CAPTIONS_ID}" data-composition-src="compositions/${CAPTIONS_ID}.html" data-start="0" data-duration="${s(end)}" data-track-index="2" data-track-kind="captions" data-width="${width}" data-height="${height}" style="z-index:${3 + shots.length}"></div>`]
+    : [];
+  const lane = { voice: 3, music: 4, sfx: 5 } as const;
+  const audios = p.tracks.audio.map(
+    (c) => `<audio id="${c.id}" class="clip" src="${assetFile(c.assetId, p.assets[c.assetId].path)}" data-start="${s(c.startFrame)}" data-duration="${s(c.durationFrames)}" data-media-start="${s(c.mediaStartFrame)}" data-volume="${c.volume}" data-track-index="${lane[c.role]}"></audio>`,
+  );
+
+  const index = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+${vendors.map((v) => `<script src="assets/vendor/${v}.min.js"></script>`).join("\n")}
+<style>${stylePackCss(stylePackOf(p))} html, body { margin: 0; background: var(--color-bg, #000); }</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="${s(end)}" data-fps="${fps}" data-width="${width}" data-height="${height}">
+${[...videos, ...shots, ...captions, ...audios].join("\n")}
+</div>
+<script>window.__timelines = window.__timelines || {}; window.__timelines["main"] = gsap.timeline({ paused: true });</script>
+</body>
+</html>
+`;
+  await writeFile(join(dir, "index.html"), index);
+  for (const { shot, html } of scenes) {
+    await writeFile(join(dir, "compositions", `${shot.id}.html`), html);
+    shot.contentHash = shotHash(shot, p);
+  }
+  if (captionsOn) await writeFile(join(dir, "compositions", `${CAPTIONS_ID}.html`), captionsScene(p.tracks.captions, p.config));
+  return p;
+}
+
+async function hf(dir: string, args: string[], env: Record<string, string> = {}): Promise<any> {
+  try {
+    const { stdout } = await run(HF_BIN, [...args, "--json"], { cwd: dir, env: { ...HF_ENV, ...env }, maxBuffer: 64 << 20 });
+    return stdout.trim() ? JSON.parse(stdout) : {}; // render --json prints nothing on success
+  } catch (e: any) {
+    // HyperFrames prints its JSON report on stdout even when it exits non-zero
+    if (e.stdout) try { return JSON.parse(e.stdout); } catch {}
+    throw new Error(`hyperframes ${args[0]} failed: ${(e.stderr || e.message).toString().slice(-2000)}`);
+  }
+}
+
+export interface CheckFinding { severity?: string; code?: string; message?: string; fix?: string; [k: string]: unknown }
+
+/** Lint + runtime + layout gate. Returns ok plus the findings an agent should fix. */
+export async function check(dir: string): Promise<{ ok: boolean; findings: CheckFinding[] }> {
+  const r = await hf(dir, ["check"]);
+  // every section (lint, runtime, layout, contrast, craft, audio…) can fail the check; errors first
+  const rank: Record<string, number> = { error: 0, warning: 1, info: 2 };
+  const findings = Object.values(r).flatMap((v: any) => (Array.isArray(v?.findings) ? v.findings : []))
+    .sort((a: CheckFinding, b: CheckFinding) => (rank[a.severity as string] ?? 3) - (rank[b.severity as string] ?? 3));
+  return { ok: !!r.ok, findings };
+}
+
+/** Stills across one shot (start, early, late, last frame) for visual QA. */
+export async function snapshotShot(dir: string, p: ProjectManifest, shotId: string, outDir: string): Promise<string[]> {
+  const shot = p.tracks.animation.find((c) => c.id === shotId);
+  if (!shot) throw new Error(`no shot ${shotId}`);
+  const { fps } = p.config;
+  const last = shot.startFrame + shot.durationFrames - 1;
+  const at = [0.05, 0.35, 0.65].map((f) => shot.startFrame + Math.round(f * shot.durationFrames)).concat(last);
+  const times = [...new Set(at)].map((f) => sec(f, fps)).join(",");
+  const r = await hf(dir, ["snapshot", "--at", times, "--no-end", "-o", outDir]);
+  if (!r.ok) throw new Error(`snapshot failed: ${JSON.stringify(r).slice(0, 1000)}`);
+  return r.frames.map((f: { path: string }) => f.path);
+}
+
+/** Render the whole project, or a frame range of it, to an MP4. */
+export async function render(dir: string, out: string, range?: { startFrame: number; endFrame: number; fps: number }, env: Record<string, string> = {}) {
+  const args = ["render", "-o", out];
+  if (range) args.push("--start", String(sec(range.startFrame, range.fps)), "--end", String(sec(range.endFrame, range.fps)));
+  const r = await hf(dir, args, env);
+  if (r.ok === false) throw new Error(`render failed: ${JSON.stringify(r).slice(0, 1000)}`);
+  await stat(out).catch(() => { throw new Error(`render exited cleanly but wrote no ${out}`); });
+  return out;
+}
+
+export { patchElement, type ElementPatch } from "./patch.ts";
+export { CAPTIONS_ID } from "./captions.ts";

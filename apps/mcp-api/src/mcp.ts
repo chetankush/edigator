@@ -1,0 +1,175 @@
+// MCP tool surface (plan §4.3): small, semantic tools over the same ops the web editor uses.
+import { readFile } from "node:fs/promises";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { ART_GROUPS, ART_STYLES, LIBRARY_GENERAL, SCRIPT_RULE, VIDEO_TYPES, artStyle, artStyleSummary, recommendArtStyles, styleLibrary, videoType } from "@editor/cartridges";
+import * as ops from "./ops.ts";
+
+const Id = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/, "lowercase letters, digits and '-', starting with a letter");
+const Frame = z.number().int().nonnegative();
+const Frames = z.number().int().positive();
+const Hook = z.object({ event: z.enum(["onEnter", "onHighlight", "onExit"]), offsetFrames: z.number().int().default(0), sfxTag: z.string() });
+const Version = z.number().int().nonnegative().optional().describe("the version you last saw; the edit is refused if someone changed the project since");
+
+type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+const ok = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }] as Content[] });
+const fail = (e: unknown) => ({ content: [{ type: "text" as const, text: `Error: ${e instanceof Error ? e.message : String(e)}` }] as Content[], isError: true });
+const short = (p: { version: number }) => ({ ok: true, version: p.version });
+
+// Sent to every agent on connect: pick the look first, and let the user choose before building.
+const INSTRUCTIONS = `Edigator is a video editor that a person and you edit together. Making a video is a step-by-step conversation; at each step ask one short question and wait for the answer.
+1. Video type: call list_video_types and ask what kind of video they want (offer the types by title). Skip if they already said.
+2. Art style: call recommend_art_style with the topic, format and videoType. Name YOUR best pick and why in one line, plus two runner-ups, each with its preview link (the editor's address + "preview", e.g. http://127.0.0.1:7331/#/style/paper-collage, which plays the style's sample film). They can also browse all ${ART_STYLES.length} styles in the editor. Wait for their choice.
+   For "Copy a video's style" (videoType remake): study the reference with the watch skill (every frame and the transcript) and rea-video (shot by shot), then write a detailed style prompt in Markdown: look, palette, lighting, characters, camera moves, scene direction, script shape and timing, so a remake is one-of-one. Save it with set_brief stylePrompt and show it to the user.
+3. Script: ${SCRIPT_RULE}
+4. Build: create_project with videoType, artStyle, topic and the approved script (or set_brief on an existing project). Call get_art_style: its "prompts" are the exact prompts that made the style's sample films. Use "styleYourIdea" with [YOUR IDEA HERE] replaced by the user's idea as the brief for the build, and the recipe, palette, captions, texture, motion and sound for the details; never mix looks in one film.
+   Use the tools the video type lists (get_project_context shows them): shot-director to plan every shot and camera move; threejs-* skills for 3D styles; manim for exact maths/physics (render MP4, add as media); anidoodle or huashu-art-motion for drawn scenes; still-to-film for images and stills; brag for product launches; faceless-shorts for what-if shorts; OpenScreen recordings for tutorials; openmontage for a full idea-to-video run; everything else as hyperframes code scenes. Check the result with check_project and render_shot_stills before export.
+If the project already has a video type, art style, style prompt or script (get_project_context), keep them unless the user asks to change them.
+Changing the art style is a rebuild, not a recolour: when get_project_context shows "restyle", rebuild every pending shot from scratch in the new style (create_code_scene, same shotId and timing), one shot at a time, checking each with render_shot_stills, until nothing is pending.`;
+
+export function buildMcpServer({ by = "agent" } = {}): McpServer {
+  const s = new McpServer({ name: "edigator", version: "1.0.0" }, { instructions: INSTRUCTIONS });
+  const tool = <A extends z.ZodRawShape>(name: string, description: string, shape: A, fn: (a: z.infer<z.ZodObject<A>>) => Promise<any>) =>
+    s.registerTool(name, { description, inputSchema: shape }, async (a: any) => { try { return await fn(a); } catch (e) { return fail(e); } });
+
+  tool("list_projects", "List projects, newest first.", {}, async () => ok(await ops.listProjects()));
+
+  tool("list_video_types", "The kinds of video Edigator makes (explainer, what-if short, history, product launch, …): each with its format, suggested art styles, how to write its script and which tools to build it with. Ask the user which one first.", {},
+    async () => ok(VIDEO_TYPES));
+
+  tool("get_writing_guide", "The humanizer writing guide: rules for rewriting a script so it reads like a person wrote it. Apply it to every script before showing it to the user.", {},
+    async () => ok(await readFile(new URL("../guides/humanizer.md", import.meta.url), "utf8")));
+
+  tool("list_art_styles", "The art style library: every whole-film look (id, group, formats, what it suits). Filter by format: vertical (9:16 shorts) or wide (16:9).", {
+    format: z.enum(["vertical", "wide"]).optional(),
+  }, async ({ format }) => ok({ groups: ART_GROUPS, styles: ART_STYLES.filter((x) => !format || x.formats.includes(format)).map(artStyleSummary) }));
+
+  tool("recommend_art_style", "Rank art styles for a video idea. Use the top pick as your recommendation, then ASK the user to confirm (or pick another) before building.", {
+    topic: z.string().min(2).describe("what the video is about, in a few words"),
+    format: z.enum(["vertical", "wide"]).optional(), mood: z.string().optional(), n: z.number().int().min(1).max(8).default(3),
+    videoType: z.string().optional().describe("the video type id the user chose (list_video_types); its suggested styles rank first"),
+  }, async ({ videoType: vt, ...a }) => ok(recommendArtStyles({ ...a, prefer: vt ? videoType(vt)?.styles : undefined }).map((r) => ({ ...r, preview: `/#/style/${r.id}` }))));
+
+  tool("get_art_style", "Everything needed to build in one art style: palette, tokens, captions, texture, motion, sound, the shot recipe and the exact prompts that made its sample films (fill [YOUR IDEA HERE]).", { id: z.string() },
+    async ({ id }) => { const st = artStyle(id); if (!st) throw new Error(`unknown art style "${id}"`); return ok({ ...st, preview: `/#/style/${id}`, prompts: styleLibrary(id).films, startHere: LIBRARY_GENERAL }); });
+
+  tool("create_project", "Create an empty project. Only after the user has confirmed an art style (see recommend_art_style). Pick a blueprint (format) and artStyle; times everywhere are integer frames at the project's fps.", {
+    projectId: Id,
+    artStyle: z.string().optional().describe("art style id the user chose (list_art_styles); sets the look and is remembered on the project"),
+    videoType: z.string().optional().describe("video type id the user chose (list_video_types)"),
+    topic: z.string().max(500).optional().describe("what the video is about"),
+    script: z.string().max(20000).optional().describe("the humanized script the user approved"),
+    reference: z.string().max(500).optional().describe("reference video link, for videoType remake"),
+    blueprint: z.enum(["documentary", "short", "product_ad", "code_explainer"]).default("documentary"),
+    stylePack: z.string().default("noir-doc").describe("noir-doc, vox-paper, neon-tech, clean-light"),
+    soundPalette: z.string().default("subtle").describe("none, subtle, punchy"),
+    styleTokens: z.record(z.string(), z.string()).optional().describe("override style CSS variables (no leading --)"),
+    width: z.number().int().min(16).max(7680).optional().describe("override the blueprint's size"),
+    height: z.number().int().min(16).max(7680).optional(),
+    fps: z.union([z.literal(30), z.literal(60)]).optional(),
+  }, async (a) => ok(ops.summary(await ops.createProject(a, by))));
+
+  tool("get_project_context", "Settings, style CSS, assets, every clip (scene HTML omitted) and the transcript as frame:word, optionally for one chapter. Read this before editing.", {
+    projectId: Id, chapterId: Id.optional(),
+  }, async ({ projectId, chapterId }) => ok(JSON.stringify(ops.summary(await ops.getProject(projectId), chapterId), null, 2) + "\n\n" + ops.SCENE_RULES));
+
+  tool("list_cartridges", "Ready-made shot types with their props (JSON Schema), plus style packs and sound palettes. Cartridges cost no tokens and are pre-checked.", {}, async () => ok(ops.catalog()));
+
+  tool("add_asset", "Register a local media file (absolute path). Ingest (proxy, waveform, silences, transcript if a local model exists) runs in the background.", {
+    projectId: Id, assetId: Id, path: z.string(), kind: z.enum(["video", "audio", "image"]).optional(),
+  }, async ({ projectId, ...a }) => ok(await ops.addAsset(projectId, a, by)));
+
+  tool("add_media_clip", "Place (or replace, by clipId) a clip from an asset. Omit durationFrames to use the whole file.", {
+    projectId: Id, track: z.enum(["video", "audio"]), clipId: Id, assetId: Id, startFrame: Frame, durationFrames: Frames.optional(),
+    mediaStartFrame: Frame.optional().describe("trim: where in the source to start"),
+    volume: z.number().min(0).max(3.98).optional(), hasAudio: z.boolean().optional().describe("video: keep its sound"),
+    role: z.enum(["voice", "music", "sfx"]).optional().describe("audio: music ducks under voice"), expectedVersion: Version,
+  }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.addMediaClip(projectId, a, { expectedVersion, by }))));
+
+  tool("update_clip", "Move, trim or retune a clip; for cartridge shots, change props (merged) or sfxHooks.", {
+    projectId: Id, clipId: Id, startFrame: Frame.optional(), durationFrames: Frames.optional(), mediaStartFrame: Frame.optional(),
+    volume: z.number().min(0).max(3.98).optional(), hasAudio: z.boolean().optional(), role: z.enum(["voice", "music", "sfx"]).optional(),
+    props: z.record(z.string(), z.unknown()).optional(), sfxHooks: z.array(Hook).optional(), expectedVersion: Version,
+  }, async ({ projectId, clipId, expectedVersion, ...ch }) => ok(short(await ops.updateClip(projectId, clipId, ch, { expectedVersion, by }))));
+
+  tool("split_clip", "Split a video or audio clip in two at a timeline frame.", { projectId: Id, clipId: Id, atFrame: Frame, expectedVersion: Version },
+    async ({ projectId, clipId, atFrame, expectedVersion }) => ok(short(await ops.splitClip(projectId, clipId, atFrame, { expectedVersion, by }))));
+
+  tool("remove_clip", "Remove a clip from any track.", { projectId: Id, clipId: Id, expectedVersion: Version },
+    async ({ projectId, clipId, expectedVersion }) => ok(short(await ops.removeClip(projectId, clipId, { expectedVersion, by }))));
+
+  tool("insert_cartridge_shot", "Place (or replace, by shotId) a ready-made shot: title-card, lower-third, smart-screen, vox-highlight, vox-chart, vox-timeline, stickman-2d, stickman-3d. Props are validated; see list_cartridges.", {
+    projectId: Id, shotId: Id, cartridgeId: z.string(), startFrame: Frame, durationFrames: Frames,
+    props: z.record(z.string(), z.unknown()).default({}), sfxHooks: z.array(Hook).optional(), expectedVersion: Version,
+  }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.insertCartridge(projectId, a, { expectedVersion, by }))));
+
+  tool("create_code_scene", "Create or replace (by shotId) a bespoke code scene, then run the HyperFrames check. Fix every error it reports, then call render_shot_stills and look.\n\n" + ops.SCENE_RULES, {
+    projectId: Id, shotId: Id, startFrame: Frame, durationFrames: Frames,
+    htmlSource: z.string().min(1).describe("the full scene file: <template>…</template>"), expectedVersion: Version,
+  }, async ({ projectId, expectedVersion, ...a }) => ok(await ops.upsertCodeScene(projectId, a, { expectedVersion, by })));
+
+  tool("auto_rough_cut", "Cut silences (and filler words like um/uh when there is a transcript) out of a video clip, closing the gaps and moving later clips earlier.", {
+    projectId: Id, clipId: Id, minSilenceSec: z.number().min(0.1).max(5).default(0.3), padSec: z.number().min(0).max(0.5).default(0.08),
+    removeFillers: z.boolean().default(true), expectedVersion: Version,
+  }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.roughCut(projectId, clipId, a, { expectedVersion, by })));
+
+  tool("import_transcript", "Attach word timings to an asset (when no local speech model is installed): [{text,start,end}] in seconds of the source.", {
+    projectId: Id, assetId: Id, words: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() })),
+  }, async ({ projectId, assetId, words }) => ok(short(await ops.importTranscript(projectId, assetId, words, { by }))));
+
+  tool("set_captions", "Turn word-synced captions on or off and pick their look.", {
+    projectId: Id, enabled: z.boolean().optional(), style: z.enum(["pop", "karaoke", "minimal"]).optional(), wordsPerLine: z.number().int().min(1).max(8).optional(), expectedVersion: Version,
+  }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.setCaptions(projectId, a, { expectedVersion, by }))));
+
+  tool("attach_sound_design", "Set a shot's sound hooks. sfxTag: a palette tag (transition, reveal, highlight, build, hit, success), a built-in (whoosh, pop, click, riser, impact, ding), or \"el:<prompt>\" for ElevenLabs (server needs ELEVENLABS_API_KEY). Music ducks under voice and the mix is -14 LUFS automatically.", {
+    projectId: Id, shotId: Id, sfxHooks: z.array(Hook), soundPalette: z.string().optional(),
+  }, async ({ projectId, shotId, sfxHooks, soundPalette }) => {
+    if (soundPalette) await ops.setStyle(projectId, { soundPalette }, { by });
+    return ok(short(await ops.updateClip(projectId, shotId, { sfxHooks }, { by })));
+  });
+
+  tool("set_style", "Switch the art style (or a basic style pack) and/or override its CSS variables for every shot; optionally the sound palette. Ask the user before changing an art style they chose.", {
+    projectId: Id, artStyle: z.string().optional(), stylePack: z.string().optional(), tokens: z.record(z.string(), z.string()).optional(), soundPalette: z.string().optional(), expectedVersion: Version,
+  }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.setStyle(projectId, a, { expectedVersion, by }))));
+
+  tool("set_brief", "Save the video type, topic and/or the approved (humanized) script on the project.", {
+    projectId: Id, videoType: z.string().optional(), topic: z.string().max(500).optional(), script: z.string().max(20000).optional(),
+    reference: z.string().max(500).optional().describe("link or path of a reference video to copy the style of"),
+    stylePrompt: z.string().max(40000).optional().describe("the detailed Markdown style prompt written from the reference"), expectedVersion: Version,
+  }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.setBrief(projectId, a, { expectedVersion, by }))));
+
+  tool("set_chapters", "Split a long film into chapters so work (and get_project_context) can go one chapter at a time.", {
+    projectId: Id, chapters: z.array(z.object({ id: Id, title: z.string(), startFrame: Frame, endFrame: Frames })), expectedVersion: Version,
+  }, async ({ projectId, chapters, expectedVersion }) => ok(short(await ops.setChapters(projectId, chapters, { expectedVersion, by }))));
+
+  tool("get_shot_code", "Read a code scene's full HTML (the file create_code_scene takes). Read it before editing a shot.", {
+    projectId: Id, shotId: Id,
+  }, async ({ projectId, shotId }) => ok(JSON.stringify(await ops.getShotCode(projectId, shotId))));
+
+  tool("edit_shot_code", "Change a code scene with exact find-and-replace edits (applied in order; each oldText must occur exactly once), then run the HyperFrames check. Read the code with get_shot_code first; look with render_shot_stills after.", {
+    projectId: Id, shotId: Id, edits: z.array(z.object({ oldText: z.string().min(1), newText: z.string() })).min(1).max(40), expectedVersion: Version,
+  }, async ({ projectId, shotId, edits, expectedVersion }) => ok(await ops.editShotCode(projectId, shotId, edits, { expectedVersion, by })));
+
+  tool("render_shot_stills", "Four stills across one shot as a contact sheet, for visual QA: look for clipped or overlapping text, empty frames and dead stretches.", {
+    projectId: Id, shotId: Id,
+  }, async ({ projectId, shotId }) => {
+    const r = await ops.shotStills(projectId, shotId);
+    return { content: [{ type: "image" as const, data: (await readFile(r.sheet)).toString("base64"), mimeType: "image/jpeg" }, { type: "text" as const, text: `Full-size stills:\n${r.frames.join("\n")}` }] };
+  });
+
+  tool("check_project", "Run the HyperFrames lint, runtime and layout check on the whole project.", { projectId: Id },
+    async ({ projectId }) => { const c = await ops.checkProject(projectId); return ok({ ok: c.ok, findings: c.findings.slice(0, 30) }); });
+
+  tool("undo", "Undo the last change to the project.", { projectId: Id }, async ({ projectId }) => ok(short(await ops.undo(projectId, by))));
+  tool("redo", "Redo the last undone change.", { projectId: Id }, async ({ projectId }) => ok(short(await ops.redo(projectId, by))));
+
+  tool("trigger_export", "Render the film to MP4: unchanged chunks come from the cache, the rest render in parallel; music is ducked and the mix normalized to -14 LUFS. Waits until done.", {
+    projectId: Id, name: z.string().max(80).optional(),
+  }, async ({ projectId, name }) => {
+    const job = await ops.startExport(projectId, { name }).done;
+    if (job.state === "error") throw new Error(job.error);
+    return ok({ ok: true, file: job.file, url: job.url, ...(job.result as object) });
+  });
+
+  return s;
+}

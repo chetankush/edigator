@@ -1,0 +1,11 @@
+{
+  "name": "@editor/cartridges",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "three": "0.149.0",
+    "zod": "^4.1.0"
+  }
+}

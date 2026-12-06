@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edigator: make videos with your AI agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --table: #e6ebef;      /* light table */
+    --sheet: #f6f8fa;      /* raised paper */
+    --ink: #17202c;        /* navy ink */
+    --ink-2: #4a5666;      /* secondary text */
+    --rule: #c9d2da;
+    --video: #4f8cff; --shot: #a77bff; --code: #ff8a4c; --voice: #2fae8c; --music: #e45aa0; --sfx: #e6a92a;
+    --head: "Bricolage Grotesque", system-ui, sans-serif;
+    --body: "Instrument Sans", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--table); color: var(--ink); font: 17px/1.55 var(--body); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  :focus-visible { outline: 3px solid var(--video); outline-offset: 3px; border-radius: 6px; }
+  .wrap { width: min(1180px, 100% - 48px); margin-inline: auto; }
+
+  /* header */
+  .top { display: flex; align-items: center; gap: 28px; padding: 22px 0; }
+  .mark { display: flex; align-items: center; gap: 10px; font: 700 22px/1 var(--head); font-stretch: 85%; text-decoration: none; }
+  .mark i { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(90deg, var(--video) 0 33%, var(--shot) 33% 66%, var(--voice) 66%); }
+  .top nav { display: flex; gap: 22px; margin-left: auto; font-size: 15px; }
+  .top nav a { text-decoration: none; color: var(--ink-2); }
+  .top nav a:hover { color: var(--ink); }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px; border-radius: 999px; border: 1.5px solid var(--ink); background: transparent; color: var(--ink); font: 600 15px/1 var(--body); text-decoration: none; cursor: pointer; }
+  .btn.solid { background: var(--ink); color: var(--sheet); }
+  .btn:hover { transform: translateY(-1px); }
+
+  /* hero */
+  .hero { padding: 56px 0 28px; }
+  .hero h1 { margin: 0; max-width: 13ch; font: 800 clamp(48px, 8.4vw, 112px)/0.92 var(--head); font-stretch: 78%; letter-spacing: -0.02em; }
+  .hero p { max-width: 54ch; margin: 26px 0 30px; font-size: 20px; color: var(--ink-2); }
+  .hero .ctas { display: flex; flex-wrap: wrap; gap: 12px; }
+
+  /* the timeline: the one bold thing */
+  .tl { position: relative; margin: 48px 0 0; padding: 18px 0 22px; background: var(--ink); border-radius: 18px; color: #cdd6e2; overflow: hidden; }
+  .tl-ruler { display: flex; margin: 0 18px 10px 96px; font: 500 11px/1 var(--body); color: #7f8ba0; }
+  .tl-ruler span { flex: 1; border-left: 1px solid #334055; padding-left: 4px; }
+  .track { display: flex; align-items: stretch; gap: 6px; margin: 6px 18px; }
+  .track > b { flex: 0 0 72px; align-self: center; font: 600 12px/1 var(--body); color: #8e9ab0; }
+  .lane { flex: 1; display: flex; gap: 6px; min-width: 0; }
+  .clip { position: relative; flex: 1; min-width: 0; border-radius: 8px; overflow: hidden; }
+  .lane.films .clip { aspect-ratio: 9 / 13; background: #222c3b; border: 2px solid var(--video); }
+  .lane.films video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .lane.films .clip span { position: absolute; left: 6px; bottom: 6px; right: 6px; font: 600 11px/1.2 var(--body); color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+  .lane.words .clip { padding: 8px 10px; background: color-mix(in srgb, var(--voice) 22%, transparent); border: 1px solid var(--voice); font-size: 13px; color: #d8f3ea; white-space: nowrap; text-overflow: ellipsis; }
+  .lane.caps .clip { padding: 6px 10px; background: color-mix(in srgb, var(--sfx) 18%, transparent); border: 1px solid var(--sfx); font: 700 12px/1.3 var(--body); color: #ffe7b0; }
+  .lane.music .clip { height: 26px; background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--music) 55%, transparent) 0 2px, transparent 2px 5px); border: 1px solid var(--music); }
+  .playhead { position: absolute; top: 8px; bottom: 8px; left: 96px; width: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.3); animation: sweep 7s cubic-bezier(.45,.05,.3,1) .4s 1 both; }
+  .playhead::before { content: ""; position: absolute; top: -2px; left: -6px; border: 7px solid transparent; border-top-color: #fff; }
+  @keyframes sweep { from { left: 96px; } to { left: calc(100% - 20px); } }
+
+  /* sections */
+  section { padding: 96px 0 0; }
+  h2 { margin: 0 0 14px; max-width: 18ch; font: 750 clamp(34px, 4.6vw, 56px)/1 var(--head); font-stretch: 82%; letter-spacing: -0.015em; }
+  .lede { max-width: 60ch; margin: 0 0 40px; color: var(--ink-2); font-size: 18px; }
+
+  /* how it works: a real sequence, so numbered */
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; counter-reset: step; border-top: 2px solid var(--ink); }
+  .steps li { list-style: none; padding: 22px 22px 6px 0; border-right: 1px solid var(--rule); counter-increment: step; }
+  .steps li + li { padding-left: 22px; }
+  .steps li:last-child { border-right: 0; }
+  .steps li::before { content: counter(step); display: block; font: 800 64px/1 var(--head); font-stretch: 75%; color: var(--video); margin-bottom: 14px; }
+  .steps li:nth-child(2)::before { color: var(--shot); }
+  .steps li:nth-child(3)::before { color: var(--voice); }
+  .steps li:nth-child(4)::before { color: var(--code); }
+  .steps h3 { margin: 0 0 8px; font: 700 22px/1.15 var(--head); font-stretch: 90%; }
+  .steps p { margin: 0; color: var(--ink-2); font-size: 16px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+  .chips span { padding: 4px 10px; border-radius: 999px; background: var(--sheet); border: 1px solid var(--rule); font-size: 13px; }
+
+  /* style wall */
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
+  .filters button { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--rule); background: var(--sheet); color: var(--ink); font: 500 14px/1 var(--body); cursor: pointer; }
+  .filters button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+  .wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; }
+  .tile { display: block; text-decoration: none; }
+  .tile .frame { aspect-ratio: 9 / 13; border-radius: 10px; overflow: hidden; background: #cfd8e0; }
+  .tile.wide .frame { aspect-ratio: 16 / 11; }
+  .tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tile b { display: block; margin-top: 8px; font: 650 15px/1.2 var(--head); font-stretch: 92%; }
+  .tile small { display: block; color: var(--ink-2); font-size: 13px; line-height: 1.35; }
+  .tile:hover b { text-decoration: underline; }
+
+  /* agents */
+  .agent { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; align-items: start; }
+  .cmd { display: flex; gap: 10px; align-items: center; padding: 14px 16px; background: var(--ink); color: #e6edf6; border-radius: 12px; font: 14px/1.4 ui-monospace, Menlo, monospace; overflow-x: auto; }
+  .cmd code { flex: 1; white-space: nowrap; }
+  .cmd button { flex: none; padding: 6px 12px; border-radius: 999px; border: 1px solid #5b6a80; background: transparent; color: inherit; font: 600 13px/1 var(--body); cursor: pointer; }
+  .skills { columns: 2; column-gap: 28px; margin: 0; padding: 0; }
+  .skills li { list-style: none; break-inside: avoid; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  .skills b { font-weight: 600; }
+  .skills span { display: block; color: var(--ink-2); font-size: 14px; }
+
+  footer { margin-top: 110px; padding: 34px 0 48px; border-top: 2px solid var(--ink); display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; color: var(--ink-2); font-size: 14px; }
+
+  @media (max-width: 860px) {
+    .top nav { display: none; }
+    .steps { grid-template-columns: 1fr 1fr; }
+    .steps li { border-right: 0; padding-left: 0 !important; border-bottom: 1px solid var(--rule); }
+    .agent { grid-template-columns: 1fr; }
+    .lane.films .clip:nth-child(n+5), .lane.words .clip:nth-child(n+3), .lane.caps .clip:nth-child(n+3) { display: none; }
+  }
+  @media (max-width: 520px) { .steps { grid-template-columns: 1fr; } .skills { columns: 1; } .track > b { flex-basis: 48px; } .tl-ruler { margin-left: 72px; } .playhead { left: 72px; } }
+  @media (prefers-reduced-motion: reduce) { .playhead { animation: none; } .btn:hover { transform: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="mark" href="/welcome.html"><i aria-hidden="true"></i>Edigator</a>
+    <nav aria-label="Page"><a href="#how">How it works</a><a href="#styles">Styles</a><a href="#agents">For agents</a></nav>
+    <a class="btn" href="/">Open the editor</a>
+  </header>
+
+  <main>
+    <div class="hero">
+      <h1>Tell it the idea. Pick the look. Get the video.</h1>
+      <p>Edigator is a video editor you share with your AI agent. Choose what kind of video you want and one of 43 art styles, approve the script, and the agent builds every shot on a timeline you can still edit by hand.</p>
+      <div class="ctas">
+        <a class="btn solid" href="/#/new">Start a video</a>
+        <a class="btn" href="#agents">Connect your agent</a>
+      </div>
+    </div>
+
+    <div class="tl" aria-label="A sample timeline: sample films, narration, captions and music">
+      <div class="tl-ruler" aria-hidden="true"><span>0:00</span><span>0:05</span><span>0:10</span><span>0:15</span><span>0:20</span><span>0:25</span></div>
+      <div class="track"><b>Shots</b><div class="lane films" id="heroFilms"></div></div>
+      <div class="track"><b>Voice</b><div class="lane words">
+        <div class="clip">What if you fell into Jupiter?</div><div class="clip">There's no ground to land on.</div><div class="clip">The air gets thicker, then hotter.</div><div class="clip">Deep down, hydrogen turns to metal.</div>
+      </div></div>
+      <div class="track"><b>Captions</b><div class="lane caps">
+        <div class="clip">What if you fell</div><div class="clip">no ground</div><div class="clip">thicker, hotter</div><div class="clip">metal</div>
+      </div></div>
+      <div class="track"><b>Music</b><div class="lane music"><div class="clip"></div></div></div>
+      <div class="playhead" aria-hidden="true"></div>
+    </div>
+
+    <section id="how">
+      <h2>Four steps, and you approve each one</h2>
+      <p class="lede">Nothing gets built until you've said yes. The agent asks, suggests and waits, so the video ends up being the one you pictured.</p>
+      <ol class="steps">
+        <li><h3>Say what kind of video</h3><p>An explainer, a what-if short, a history story, a product launch, or a copy of a video you love.</p><div class="chips" id="typeChips"></div></li>
+        <li><h3>Choose the look</h3><p>Watch each style's sample film and read the prompt behind it. The agent suggests the best fit for your topic.</p></li>
+        <li><h3>Approve the script</h3><p>The agent writes it for your type of video, then rewrites it so it sounds like a person, not a chatbot.</p></li>
+        <li><h3>Watch it build</h3><p>Shots, captions, voice and sound land on the timeline. Change anything by hand or by asking, then export an MP4.</p></li>
+      </ol>
+    </section>
+
+    <section id="styles">
+      <h2>43 looks, each with a sample film</h2>
+      <p class="lede">Every style comes with the exact prompt that made its film. Hover a style to play it, or open it to read the prompt.</p>
+      <div class="filters" id="filters" role="group" aria-label="Filter styles"></div>
+      <div class="wall" id="wall"><p>Loading styles…</p></div>
+    </section>
+
+    <section id="agents">
+      <div class="agent">
+        <div>
+          <h2>Works with the agent you already use</h2>
+          <p class="lede">Claude Code, or any agent that speaks MCP, edits the same project you see. Add Edigator once:</p>
+          <div class="cmd"><code id="cmd">claude mcp add --transport http --scope user edigator http://127.0.0.1:7331/mcp</code><button type="button" id="copyCmd">Copy</button></div>
+          <p class="lede" style="margin-top:18px">Or open the editor and use the AI Editor panel built in.</p>
+        </div>
+        <ul class="skills" aria-label="Skills the agent builds with">
+          <li><b>Shot director</b><span>Plans every shot and camera move like a film director</span></li>
+          <li><b>Humanizer</b><span>Rewrites scripts so they sound like a person wrote them</span></li>
+          <li><b>Three.js skills</b><span>Lighting, materials and motion for the 3D styles</span></li>
+          <li><b>Manim</b><span>Exact maths and physics animation</span></li>
+          <li><b>anidoodle and huashu-art-motion</b><span>Hand-drawn and illustrated scenes in code</span></li>
+          <li><b>Still to film</b><span>Turns images into shots with real camera depth</span></li>
+          <li><b>Watch and rea-video</b><span>Study a reference video shot by shot to copy its style</span></li>
+          <li><b>Brag</b><span>Launch videos for apps and websites</span></li>
+          <li><b>OpenMontage</b><span>From one idea to a finished video</span></li>
+          <li><b>OpenScreen</b><span>Screen recordings for tutorials</span></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer><span>Edigator runs on your computer. Your projects stay in your files.</span><a href="/">Open the editor</a></footer>
+</div>
+
+<script type="module">
+  const $ = (s) => document.querySelector(s);
+  const h = (tag, attrs = {}, ...kids) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...kids); return n; };
+  const film = (src, label) => { const v = h("video", { src, muted: "", loop: "", playsinline: "", preload: "metadata", "aria-hidden": "true" }); v.muted = true; return v; };
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  $("#copyCmd").onclick = async (e) => { await navigator.clipboard.writeText($("#cmd").textContent); e.target.textContent = "Copied"; };
+  $("#cmd").textContent = `claude mcp add --transport http --scope user edigator ${location.origin}/mcp`;
+
+  const [cat, films] = await Promise.all([fetch("/api/catalog").then((r) => r.json()), fetch("/api/art-styles/films").then((r) => r.json())]);
+
+  $("#typeChips").replaceChildren(...cat.videoTypes.slice(0, 6).map((t) => h("span", {}, t.title)));
+
+  // hero timeline: the vertical shorts play side by side, like clips on a video track
+  const heroIds = ["what-if-3d", "glowing-3d-explainer", "claymation", "papyrus-scroll", "chalkboard", "paper-collage"];
+  $("#heroFilms").replaceChildren(...heroIds.filter((id) => films[id]).map((id) => {
+    const st = cat.artStyles.find((s) => s.id === id), v = film(films[id]);
+    if (!reduce) { v.autoplay = true; v.play().catch(() => {}); }
+    return h("div", { class: "clip" }, v, h("span", {}, st.title));
+  }));
+
+  // style wall: films load as they come into view, showing a frame from 0.8 s until hovered
+  const lazy = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.src = e.target.dataset.src; lazy.unobserve(e.target); } }), { rootMargin: "300px" });
+  let group = "all";
+  const drawWall = () => $("#wall").replaceChildren(...cat.artStyles.filter((s) => group === "all" || s.group === group).map((s) => {
+    const wide = !s.formats.includes("vertical");
+    const frame = h("div", { class: "frame" });
+    frame.style.background = s.tokens["color-bg"];
+    if (films[s.id]) { const v = film(""); v.dataset.src = `${films[s.id]}#t=0.8`; frame.append(v); lazy.observe(v); }
+    const a = h("a", { class: `tile${wide ? " wide" : ""}`, href: `/#/style/${s.id}` }, frame, h("b", {}, s.title), h("small", {}, s.blurb));
+    const v = frame.querySelector("video");
+    if (v) { a.onmouseenter = a.onfocus = () => v.play().catch(() => {}); a.onmouseleave = a.onblur = () => v.pause(); }
+    return a;
+  }));
+  const groups = [["all", "All styles"], ...Object.entries(cat.artGroups)];
+  const drawFilters = () => $("#filters").replaceChildren(...groups.map(([id, label]) => {
+    const b = h("button", { type: "button", "aria-pressed": String(group === id) }, label);
+    b.onclick = () => { group = id; drawFilters(); drawWall(); };
+    return b;
+  }));
+  drawFilters(); drawWall();
+</script>
+</body>
+</html>

@@ -1,0 +1,1018 @@
+// Edigator web editor: home (projects + combo builder) and the editor (preview, timeline, inspector).
+// Plain ES modules, no build step. All DOM is built with el(), never innerHTML with data.
+import { Timeline } from "/timeline.js";
+import { artboard, styleDetails, styleGallery } from "/styles-gallery.js";
+import { aiEditor } from "/ai-editor.js";
+
+// ---- tiny helpers -----------------------------------------------------------------------------------
+
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "class") n.className = v;
+    else if (k === "style" && typeof v === "object") Object.assign(n.style, v);
+    else if (k in n && typeof v !== "string") n[k] = v;
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(Infinity)) if (k !== null && k !== undefined && k !== false) n.append(k instanceof Node ? k : String(k));
+  return n;
+}
+const $ = (s, r = document) => r.querySelector(s);
+
+async function api(method, path, body, raw) {
+  const r = await fetch("/api" + path, {
+    method,
+    headers: body !== undefined && !raw ? { "content-type": "application/json" } : {},
+    body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error ?? `HTTP ${r.status}`), { status: r.status });
+  return j;
+}
+
+function toast(msg, kind = "") {
+  const t = el("div", { class: `toast ${kind}` }, msg);
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), kind === "err" ? 7000 : 3500);
+}
+
+function modal(title, body, actions = []) {
+  const d = $("#modal");
+  d.replaceChildren(
+    el("div", { class: "modal-head" }, el("h2", {}, title), el("button", { class: "btn ghost icon", "aria-label": "Close", onclick: () => d.close() }, "✕")),
+    el("div", { class: "modal-body" }, body),
+    ...(actions.length ? [el("div", { class: "modal-foot" }, actions)] : []),
+  );
+  if (!d.open) d.showModal();
+  return d;
+}
+
+const fmt = (frames, fps) => {
+  const s = frames / fps;
+  const m = Math.floor(s / 60);
+  return `${m}:${(s - m * 60).toFixed(2).padStart(5, "0")}`;
+};
+const field = (label, input, hint) => el("label", { class: "field" }, el("span", {}, label), input, hint ? el("small", {}, hint) : null);
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+let catalog = null;
+const getCatalog = async () => (catalog ??= await api("GET", "/catalog"));
+
+// ---- routing ----------------------------------------------------------------------------------------
+
+let teardown = () => {};
+async function route() {
+  if ($("#modal").open) $("#modal").close(); // a dialog belongs to the page it was opened on
+  teardown();
+  teardown = () => {};
+  const s = await api("GET", "/session").catch(() => ({ ok: true }));
+  if (!s.ok) return loginView();
+  const m = location.hash.match(/^#\/p\/([a-z][a-z0-9-]*)/);
+  if (m) return editorView(m[1]);
+  const sm = location.hash.match(/^#\/style\/([a-z0-9-]+)/);
+  if (sm) return stylePreviewView(sm[1]);
+  await homeView();
+  if (location.hash === "#/new") { history.replaceState(null, "", "#/"); comboBuilder(await getCatalog()); }
+}
+window.addEventListener("hashchange", route);
+route();
+
+// ---- login ------------------------------------------------------------------------------------------
+
+function loginView() {
+  const input = el("input", { type: "password", placeholder: "Access token", autocomplete: "current-password", required: true });
+  const form = el("form", { class: "card", style: { maxWidth: "380px", margin: "15vh auto", cursor: "default" }, onsubmit: async (e) => {
+    e.preventDefault();
+    try { await api("POST", "/login", { token: input.value }); route(); } catch (err) { toast(err.message, "err"); }
+  } },
+  el("div", { class: "brand", style: { marginBottom: "18px" } }, el("div", { class: "logo" }), "Edigator"),
+  field("This editor is private. Enter the token you were given.", input),
+  el("button", { class: "btn primary", type: "submit", style: { width: "100%" } }, "Sign in"));
+  $("#app").replaceChildren(form);
+  input.focus();
+}
+
+// ---- home -------------------------------------------------------------------------------------------
+
+async function homeView() {
+  const [projects, cat] = await Promise.all([api("GET", "/projects"), getCatalog()]);
+  const list = projects.length
+    ? el("div", { class: "grid" }, projects.map((p) => el("a", { class: "card", href: `#/p/${p.id}`, style: { textDecoration: "none", color: "inherit" } },
+        el("div", { class: "thumb" }, cat.blueprints[p.blueprint]?.title ?? p.blueprint),
+        el("h3", {}, p.id),
+        el("p", {}, `v${p.version} · edited ${new Date(p.updated).toLocaleString()}`))))
+    : el("div", { class: "empty" }, el("p", {}, "No projects yet."), el("button", { class: "btn primary", onclick: () => comboBuilder(cat) }, "Create your first video"));
+  $("#app").replaceChildren(el("div", { class: "home" },
+    el("div", { class: "row" }, el("div", { class: "brand" }, el("div", { class: "logo" }), "Edigator"), el("div", { class: "grow" }),
+      el("a", { class: "btn ghost", href: "/welcome.html" }, "About Edigator")),
+    el("div", { class: "hero" },
+      el("div", {}, el("h1", {}, "Your videos"), el("p", {}, "Edit by hand on the timeline, or let an AI agent edit over MCP at ", el("code", { class: "mono" }, `${location.origin}/mcp`), ". Both see the same project, live.")),
+      el("button", { class: "btn primary", onclick: () => comboBuilder(cat) }, "+ New video")),
+    list));
+}
+
+const formatOf = (bp) => (bp.height > bp.width ? "vertical" : "wide");
+
+const libCache = new Map();
+const styleLib = (id) => { if (!libCache.has(id)) libCache.set(id, api("GET", `/art-styles/${id}/library`).catch(() => ({ films: [] }))); return libCache.get(id); };
+
+/** One style, explained: its real sample film (from the prompt library) or the artboard, the details, and the prompts. */
+function stylePanel(st, fmt, groups) {
+  const frame = el("div", { class: "ab-frame" }, artboard(st, { format: fmt, size: "big" }));
+  const prompts = el("div", { class: "sp-prompts" });
+  styleLib(st.id).then((lib) => {
+    const film = lib.films?.find((f) => f.video);
+    if (film && frame.isConnected) {
+      frame.replaceChildren(el("video", { class: "sp-film", src: film.video, autoplay: true, muted: true, loop: true, playsinline: true, preload: "auto", "aria-label": `Sample film: ${film.title}` }),
+        el("span", { class: "sp-cap" }, `Sample film: “${film.title}”`));
+      frame.querySelector("video").muted = true;
+    }
+    const copy = (text) => el("button", { type: "button", class: "btn sm", onclick: async (e) => { await navigator.clipboard.writeText(text); e.target.textContent = "Copied"; } }, "Copy");
+    prompts.replaceChildren(...(lib.films ?? []).map((f) => el("details", { class: "sp-prompt" },
+      el("summary", {}, el("b", {}, f.title), el("span", { class: "faint" }, " · the prompt behind this film")),
+      el("div", { class: "sp-ph" }, el("span", {}, "Same style, your idea"), copy(f.styleYourIdea)), el("pre", {}, f.styleYourIdea),
+      el("div", { class: "sp-ph" }, el("span", {}, "Exact prompt"), copy(f.exact)), el("pre", {}, f.exact))));
+  });
+  return [frame, styleDetails(st, groups), prompts];
+}
+
+/** New video, step by step: 1 what kind of video, 2 the art style (with a preview), 3 script and details. */
+function comboBuilder(cat) {
+  const pick = { videoType: "", blueprint: "short", artStyle: "paper-collage", soundPalette: "subtle", topic: "", script: "", name: "" };
+  const typeById = (id) => cat.videoTypes.find((t) => t.id === id);
+  const styleById = (id) => cat.artStyles.find((s) => s.id === id);
+  const fmtNow = () => formatOf(cat.blueprints[pick.blueprint]);
+  $("#modal").classList.add("wide");
+  $("#modal").addEventListener("close", () => $("#modal").classList.remove("wide"), { once: true });
+  const steps = (n) => el("ol", { class: "wiz-steps" }, ["Type of video", "Art style", "Script & details"].map((t, i) =>
+    el("li", { class: i + 1 === n ? "now" : i + 1 < n ? "done" : "" }, el("b", {}, String(i + 1)), t)));
+  const cancel = () => el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel");
+  const back = (to) => el("button", { class: "btn", onclick: to }, "← Back");
+
+  function stepType() {
+    modal("New video", el("div", {}, steps(1), el("h3", { class: "wiz-q" }, "What kind of video do you want to make?"),
+      el("div", { class: "type-grid" }, cat.videoTypes.map((t) => el("button", { type: "button", class: "type-card", "aria-pressed": String(pick.videoType === t.id),
+        onclick: () => {
+          if (pick.videoType !== t.id) Object.assign(pick, { videoType: t.id, blueprint: t.blueprint, artStyle: t.styles[0] });
+          stepStyle();
+        } },
+        el("span", { class: "type-icon", "aria-hidden": "true" }, t.icon), el("b", {}, t.title), el("span", {}, t.blurb))))),
+      [cancel()]);
+  }
+
+  function stepStyle() {
+    const t = typeById(pick.videoType);
+    const board = el("div", { class: "ab-panel" });
+    const drawBoard = () => board.replaceChildren(...stylePanel(styleById(pick.artStyle), fmtNow(), cat.artGroups));
+    const gallery = styleGallery({ styles: cat.artStyles, groups: cat.artGroups, format: fmtNow(), selected: pick.artStyle, suggested: t.styles,
+      onPick: (s) => { pick.artStyle = s.id; drawBoard(); } });
+    const topic = el("input", { type: "text", value: pick.topic, placeholder: "What is it about? e.g. the fourth dimension explained",
+      oninput: () => { pick.topic = topic.value; }, onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); suggest(); } } });
+    const suggest = async () => {
+      if (!topic.value.trim()) return topic.focus();
+      const recs = await api("POST", "/art-styles/recommend", { topic: topic.value, format: fmtNow(), videoType: pick.videoType, n: 3 }).catch((e) => toast(e.message, "err"));
+      if (!recs?.length) return;
+      gallery.setSuggested(recs.map((r) => r.id)); gallery.select(recs[0].id); pick.artStyle = recs[0].id; drawBoard();
+      toast(`Best pick: ${recs[0].title} (${recs[0].why})`, "ok");
+    };
+    drawBoard();
+    modal("New video", el("div", {}, steps(2),
+      el("h3", { class: "wiz-q" }, `Which look for your ${t.title.toLowerCase()}?`),
+      el("p", { class: "wiz-hint" }, "The suggested styles suit this type of video. Click any style to preview it on the right."),
+      el("div", { class: "row", style: { marginBottom: "12px" } }, el("div", { class: "grow" }, topic),
+        el("button", { type: "button", class: "btn", onclick: suggest }, "✦ Suggest for my topic")),
+      el("div", { class: "ab-layout" }, gallery.node, board)),
+      [back(stepType), el("div", { class: "grow" }), cancel(), el("button", { class: "btn primary", onclick: stepScript }, "Next: script →")]);
+    topic.focus();
+  }
+
+  function stepScript() {
+    const t = typeById(pick.videoType), st = styleById(pick.artStyle);
+    const name = el("input", { type: "text", value: pick.name, placeholder: "my-video", required: true, pattern: "[a-z][a-z0-9\\-]{0,47}",
+      title: "lowercase letters, digits and -, starting with a letter", oninput: () => { pick.name = name.value; } });
+    const topic = el("input", { type: "text", value: pick.topic, placeholder: "What is it about?", oninput: () => { pick.topic = topic.value; } });
+    const script = el("textarea", { rows: 8, placeholder: "Paste your script here, or leave it empty.", oninput: () => { pick.script = script.value; } });
+    script.value = pick.script;
+    const group = (key, entries, render) => {
+      const box = el("div", { class: "options", role: "group" });
+      const draw = () => box.replaceChildren(...entries.map(([id, v]) => el("button", { type: "button", class: "option", "aria-pressed": String(pick[key] === id),
+        onclick: () => { pick[key] = id; draw(); } }, render(id, v))));
+      draw();
+      return box;
+    };
+    const body = el("form", { class: "combo", id: "combo", onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        const { name: projectId, ...rest } = pick;
+        await api("POST", "/projects", { projectId: projectId.trim(), ...rest, topic: rest.topic.trim(), script: rest.script.trim() });
+        $("#modal").close();
+        location.hash = `#/p/${projectId.trim()}`;
+      } catch (err) { toast(err.message, "err"); }
+    } },
+    steps(3),
+    el("div", { class: "wiz-summary" }, el("div", { class: "ab-mini" }, artboard(st, { format: fmtNow(), size: "card" })),
+      el("div", {}, el("b", {}, `${t.icon} ${t.title} · ${st.title}`), el("p", {}, t.blurb), el("p", { class: "wiz-hint" }, `Built with: ${t.tools.join(", ")}`))),
+    field("Name", name, "Used in links and file names."),
+    field("Topic", topic),
+    field("Script", script, "Empty? Your AI agent writes it for this type of video, runs it through the humanizer so it sounds like a person, and shows it to you before building."),
+    el("div", {}, el("h4", {}, "Format"), group("blueprint", Object.entries(cat.blueprints), (id, b) => [
+      el("div", { class: "aspect", style: { height: `${Math.round(28 * b.height / b.width)}px`, maxHeight: "50px", width: b.height > b.width ? `${Math.round(28 * b.width / b.height * 1.6)}px` : "28px" } }),
+      el("b", {}, b.title), el("span", {}, `${b.width}×${b.height} · ${b.fps} fps${b.captions ? " · captions" : ""}`)])),
+    el("div", {}, el("h4", {}, "Sound"), group("soundPalette", Object.entries(cat.soundPalettes), (id, s) => [
+      el("b", {}, s.title), el("span", {}, s.tags.length ? s.tags.join(", ") : "no sound effects")])));
+    modal("New video", body, [back(stepStyle), el("div", { class: "grow" }), cancel(), el("button", { class: "btn primary", type: "submit", form: "combo" }, "Create video")]);
+    name.focus();
+  }
+
+  stepType();
+}
+
+/** #/style/<id>: one art style, full size, for preview links agents send. */
+async function stylePreviewView(id) {
+  const cat = await getCatalog();
+  const st = cat.artStyles.find((s) => s.id === id);
+  if (!st) return $("#app").replaceChildren(el("div", { class: "empty" }, el("p", {}, `No art style "${id}".`), el("a", { href: "#/" }, "All projects")));
+  $("#app").replaceChildren(el("div", { class: "home style-page" },
+    el("a", { class: "btn ghost", href: "#/" }, "← Edigator"),
+    el("h1", {}, st.title),
+    el("div", { class: "style-page-grid" }, el("div", {}, ...stylePanel(st, st.formats[0], cat.artGroups)),
+      el("div", { class: "style-page-boards" }, st.formats.map((f) => el("div", { class: "ab-frame" }, artboard(st, { format: f, size: "big" })))))));
+}
+
+// ---- schema-driven form (cartridge props) -----------------------------------------------------------
+
+/** Simple values get inputs; lists and objects get a JSON box. Returns { node, read() }. */
+function schemaForm(schema, values) {
+  const rows = [];
+  const node = el("div");
+  for (const [key, s] of Object.entries(schema.properties ?? {})) {
+    const v = values[key] ?? s.default;
+    const label = s.description ? `${key} — ${s.description}` : key;
+    let input, read;
+    if (s.enum) {
+      input = el("select", {}, s.enum.map((o) => el("option", { value: o, selected: o === v }, o)));
+      read = () => input.value;
+    } else if (s.type === "boolean") {
+      input = el("input", { type: "checkbox", checked: !!v });
+      node.append(el("label", { class: "check" }, input, key));
+      rows.push([key, () => input.checked]);
+      continue;
+    } else if (s.type === "number" || s.type === "integer") {
+      input = el("input", { type: "number", step: s.type === "integer" ? "1" : "any", min: s.minimum, max: s.maximum, value: v ?? "" });
+      read = () => (input.value === "" ? undefined : Number(input.value));
+    } else if (s.type === "string") {
+      const long = (v ?? "").length > 60 || /text|body|subtitle/.test(key);
+      input = long ? el("textarea", { rows: 3, style: { fontFamily: "var(--font)", fontSize: "13px" } }, v ?? "") : el("input", { type: "text", value: v ?? "" });
+      read = () => input.value;
+    } else {
+      input = el("textarea", { rows: Math.min(10, 2 + JSON.stringify(v ?? null, null, 1).split("\n").length), spellcheck: false }, JSON.stringify(v ?? (s.type === "array" ? [] : {}), null, 2));
+      read = () => { try { return JSON.parse(input.value); } catch { throw new Error(`${key}: not valid JSON`); } };
+    }
+    node.append(field(label, input));
+    rows.push([key, read]);
+  }
+  return { node, read: () => Object.fromEntries(rows.map(([k, r]) => [k, r()]).filter(([, v]) => v !== undefined)) };
+}
+
+// ---- editor -----------------------------------------------------------------------------------------
+
+async function editorView(pid) {
+  const cat = await getCatalog();
+  const st = { doc: null, p: null, sel: null, frame: 0, playing: false, selecting: false, jobs: new Map() };
+  const fps = () => st.p.config.fps;
+
+  // -- server calls: every edit goes through here
+  const saveState = el("span", { class: "save-state" }, el("i"), el("span", {}, "Saved"));
+  const stepsBar = el("nav", { class: "proj-steps", "aria-label": "Steps to finish this video" });
+  let pending = 0;
+  async function edit(method, path, body, okMsg) {
+    pending++;
+    saveState.className = "save-state busy";
+    saveState.lastChild.textContent = "Saving…";
+    try {
+      const r = await api(method, `/projects/${pid}${path}`, body && method !== "DELETE" ? { expectedVersion: st.p.version, ...body } : body);
+      await reload();
+      if (okMsg) toast(okMsg, "ok");
+      return r;
+    } catch (e) {
+      if (e.status === 409) { toast("Someone else changed the project. Showing the latest version.", "err"); await reload(); }
+      else toast(e.message, "err");
+      saveState.className = "save-state err";
+      saveState.lastChild.textContent = "Not saved";
+      throw e;
+    } finally {
+      if (--pending === 0 && saveState.className !== "save-state err") { saveState.className = "save-state"; saveState.lastChild.textContent = "Saved"; }
+    }
+  }
+  const quiet = (pr) => pr.catch(() => {});
+
+  // -- layout
+  const player = el("hyperframes-player", { controls: false });
+  const blank = el("div", { class: "blank" }, el("p", {}, "Drop a video, or add a shot from the Shots tab."));
+  const overlay = el("div", { class: "select-overlay" });
+  const pickLayer = el("div", { class: "pick-layer hidden", onclick: (e) => pickAt(e) });
+  const viewer = el("div", { class: "viewer" }, player, blank, pickLayer, overlay);
+  const timecode = el("span", { class: "timecode" }, "0:00.00");
+  const playBtn = el("button", { class: "btn icon", title: "Play (Space)", "aria-label": "Play", onclick: () => togglePlay() }, "▶");
+  const selectBtn = el("button", { class: "btn sm tool-toggle", "aria-pressed": "false", title: "Click an element in the preview to edit it (code scenes)", onclick: () => setSelecting(!st.selecting) }, "⌖ Select element");
+  const undoBtn = el("button", { class: "btn icon", title: "Undo (⌘Z)", "aria-label": "Undo", onclick: () => quiet(edit("POST", "/undo")) }, "↶");
+  const redoBtn = el("button", { class: "btn icon", title: "Redo (⇧⌘Z)", "aria-label": "Redo", onclick: () => quiet(edit("POST", "/redo")) }, "↷");
+  const verLabel = el("span", { class: "ver" });
+  const left = el("aside", { class: "left" });
+  const right = el("aside", { class: "right", "aria-label": "Inspector" });
+  const pageUrl = new URL(location.href);
+  const aiOutcome = pageUrl.searchParams.get("ai");
+  if (aiOutcome) { pageUrl.searchParams.delete("ai"); history.replaceState(null, "", pageUrl); }
+  const ai = aiEditor({ el, api, projectId: pid, outcome: aiOutcome,
+    getSelection: () => ({ clipId: st.sel, frame: st.frame }), close: () => setAi(false, true) });
+  const aiButton = el("button", { class: "btn tool-toggle", id: "ai-editor-toggle", type: "button", "aria-controls": "ai-editor", "aria-expanded": "false",
+    onclick: () => setAi(ai.panel.classList.contains("hidden")) }, "AI Editor");
+  function setAi(open, refocus = false) {
+    ai.panel.classList.toggle("hidden", !open);
+    right.classList.toggle("hidden", open);
+    aiButton.setAttribute("aria-expanded", String(open));
+    aiButton.setAttribute("aria-pressed", String(open));
+    if (open) ai.open();
+    else if (refocus) aiButton.focus();
+  }
+  const tlScroll = el("div", { class: "tl-scroll" }, el("canvas"), el("div", { class: "tl-spacer" }));
+  const root = el("div", { class: "editor" },
+    el("header", { class: "top" },
+      el("a", { class: "btn ghost icon", href: "#/", title: "All projects", "aria-label": "All projects" }, "←"),
+      el("span", { class: "title" }, pid), verLabel, saveState, stepsBar,
+      el("div", { class: "grow" }),
+      undoBtn, redoBtn,
+      el("button", { class: "btn", onclick: () => runCheck() }, "Check"),
+      el("button", { class: "btn", onclick: () => mcpHelp() }, "Connect agent"),
+      aiButton,
+      el("button", { class: "btn primary", onclick: () => exportDialog() }, "Export")),
+    left,
+    el("section", { class: "stage" }, viewer,
+      el("div", { class: "transport" },
+        el("button", { class: "btn icon", title: "Back one second", "aria-label": "Back one second", onclick: () => seek(st.frame - fps()) }, "⏮"),
+        playBtn,
+        el("button", { class: "btn icon", title: "Forward one second", "aria-label": "Forward one second", onclick: () => seek(st.frame + fps()) }, "⏭"),
+        timecode, el("div", { class: "grow" }), selectBtn)),
+    right, ai.panel,
+    el("section", { class: "tl", "aria-label": "Timeline" },
+      el("div", { class: "tl-resize", onpointerdown: resizeTl }),
+      el("div", { class: "tl-bar" },
+        el("button", { class: "btn sm", title: "Split at playhead (S)", onclick: () => splitSel() }, "✂ Split"),
+        el("button", { class: "btn sm danger", title: "Delete (⌫)", onclick: () => deleteSel() }, "Delete"),
+        el("div", { class: "legend" }, [["Video", "--video"], ["Shot", "--shot"], ["Code", "--code"], ["Voice", "--voice"], ["Music", "--music"], ["SFX", "--sfx"]].map(([t, c]) => el("span", {}, el("i", { style: { background: `var(${c})` } }), t))),
+        el("div", { class: "grow" }),
+        el("button", { class: "btn sm", "aria-label": "Zoom out", onclick: () => tl.zoom(tl.ppf / 1.4) }, "−"),
+        el("button", { class: "btn sm", onclick: () => tl.fit() }, "Fit"),
+        el("button", { class: "btn sm", "aria-label": "Zoom in", onclick: () => tl.zoom(tl.ppf * 1.4) }, "+")),
+      tlScroll));
+  $("#app").replaceChildren(root);
+  if (aiOutcome) setAi(true);
+
+  function resizeTl(e) {
+    const y0 = e.clientY;
+    const h0 = root.querySelector(".tl").offsetHeight;
+    const mv = (ev) => root.style.setProperty("--tl-h", `${Math.min(innerHeight - 260, Math.max(140, h0 - (ev.clientY - y0)))}px`);
+    const up = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); };
+    addEventListener("pointermove", mv);
+    addEventListener("pointerup", up);
+  }
+
+  const tl = new Timeline(tlScroll, {
+    onSeek: (f) => seek(f),
+    onSelect: (id) => select(id),
+    onCommit: (id, ch) => quiet(edit("PATCH", `/clips/${id}`, ch)),
+    loadPeaks: (url) => fetch(url).then((r) => r.json()).then((j) => j.peaks ?? j),
+  });
+
+  // -- data
+  let previewKey = "";
+  let hadContent = false;
+  async function reload() {
+    st.doc = await api("GET", `/projects/${pid}`);
+    st.p = st.doc.project;
+    drawSteps();
+    verLabel.textContent = `v${st.p.version}`;
+    undoBtn.disabled = !st.doc.canUndo;
+    redoBtn.disabled = !st.doc.canRedo;
+    for (const j of st.doc.jobs) st.jobs.set(j.id, j);
+    tl.setProject(st.p);
+    if (st.sel && !findClip(st.sel)) st.sel = null;
+    tl.select(st.sel);
+    const end = tl.endFrame();
+    if (end > 0 && !hadContent) { hadContent = true; requestAnimationFrame(() => tl.fit()); }
+    timecode.textContent = `${fmt(st.frame, fps())} / ${fmt(end, fps())}`;
+    blank.classList.toggle("hidden", end > 0);
+    player.classList.toggle("hidden", end === 0);
+    // reload the preview only when the build changed
+    const key = `${st.p.version}`;
+    if (end > 0 && key !== previewKey) {
+      previewKey = key;
+      const at = st.frame;
+      player.setAttribute("src", `${st.doc.previewUrl}?v=${st.p.version}`);
+      whenReady(() => player.seek(at / fps()));
+    }
+    renderLeft();
+    renderRight();
+  }
+  function whenReady(fn, tries = 0) {
+    if (player.ready) return fn();
+    if (tries < 200) setTimeout(() => whenReady(fn, tries + 1), 50);
+  }
+  const findClip = (id) => {
+    for (const k of ["video", "animation", "audio"]) {
+      const c = st.p.tracks[k].find((x) => x.id === id);
+      if (c) return { track: k, clip: c };
+    }
+    return null;
+  };
+
+  // -- playback
+  function seek(f) {
+    const end = tl.endFrame();
+    st.frame = Math.max(0, Math.min(Math.round(f), Math.max(0, end - 1)));
+    tl.setFrame(st.frame);
+    timecode.textContent = `${fmt(st.frame, fps())} / ${fmt(end, fps())}`;
+    if (end > 0 && player.ready) player.seek(st.frame / fps());
+  }
+  function togglePlay() {
+    if (!player.ready || tl.endFrame() === 0) return;
+    if (player.paused) { if (st.frame >= tl.endFrame() - 1) player.seek(0); player.play(); } else player.pause();
+  }
+  let raf = 0;
+  const tick = () => {
+    const playing = player.ready && !player.paused;
+    if (playing !== st.playing) { st.playing = playing; playBtn.textContent = playing ? "❚❚" : "▶"; playBtn.setAttribute("aria-label", playing ? "Pause" : "Play"); }
+    if (playing) {
+      st.frame = Math.round(player.currentTime * fps());
+      tl.setFrame(st.frame);
+      timecode.textContent = `${fmt(st.frame, fps())} / ${fmt(tl.endFrame(), fps())}`;
+    }
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+
+  // -- element inspector: click inside the preview
+  function setSelecting(on) {
+    st.selecting = on;
+    selectBtn.setAttribute("aria-pressed", String(on));
+    if (on) player.pause();
+    pickLayer.classList.toggle("hidden", !on);
+    if (!on) overlay.style.display = "none";
+  }
+  /** While selecting, a transparent layer over the preview takes the click (the player's own layer would
+   *  otherwise swallow it) and we find the smallest visible scene element under the point. */
+  function pickAt(e) {
+    const frame = player.iframeElement;
+    const doc = frame?.contentDocument;
+    if (!doc) return;
+    const fr = frame.getBoundingClientRect();
+    const k = fr.width / (frame.offsetWidth || fr.width);
+    const x = (e.clientX - fr.left) / k, y = (e.clientY - fr.top) / k;
+    let best = null;
+    for (const n of doc.querySelectorAll("[data-composition-id] [id]")) {
+      const r = n.getBoundingClientRect();
+      if (x < r.left || x > r.right || y < r.top || y > r.bottom || !r.width || !r.height) continue;
+      const cs = frame.contentWindow.getComputedStyle(n);
+      if (cs.visibility === "hidden" || cs.display === "none" || Number(cs.opacity) === 0) continue;
+      if (n.matches("[data-composition-id]")) continue;
+      if (!best || r.width * r.height < best.area) best = { n, r, area: r.width * r.height };
+    }
+    const target = best?.n;
+    const shotId = target?.closest("[data-composition-id]")?.getAttribute("data-composition-id");
+    const shot = st.p.tracks.animation.find((s) => s.id === shotId);
+    if (!target || !shot) return toast("Nothing editable there: pick an element of a code scene.");
+    if (shot.mode !== "hyperframes_html") { setSelecting(false); select(shot.id); return toast("This is a ready-made shot: change it with the fields on the right."); }
+    const vr = viewer.getBoundingClientRect();
+    Object.assign(overlay.style, { display: "block", left: `${fr.left - vr.left + best.r.left * k}px`, top: `${fr.top - vr.top + best.r.top * k}px`, width: `${best.r.width * k}px`, height: `${best.r.height * k}px` });
+    elementInspector(shot, target, frame.contentWindow.getComputedStyle(target));
+  }
+
+  // -- selection and inspector
+  function select(id) {
+    st.sel = id;
+    tl.select(id);
+    overlay.style.display = "none";
+    renderRight();
+  }
+
+  function renderRight() {
+    const hit = st.sel && findClip(st.sel);
+    if (!hit) {
+      right.replaceChildren(el("div", { class: "insp" },
+        el("h3", {}, "Project"),
+        el("div", { class: "sub" }, `${st.p.config.width}×${st.p.config.height} · ${st.p.config.fps} fps · ${cat.blueprints[st.p.config.blueprint]?.title ?? ""}`),
+        el("p", { class: "muted" }, "Select a clip on the timeline to edit it. Drag clips to move them, drag their edges to trim."),
+        el("hr"),
+        el("div", { class: "section-title" }, "Shortcuts"),
+        el("div", { class: "stage-list", style: { fontSize: "12px" } },
+          [["Space", "play / pause"], ["S", "split at playhead"], ["⌫", "delete clip"], ["⌘Z / ⇧⌘Z", "undo / redo"], ["← →", "one frame (⇧: one second)"], ["⌘ + scroll", "zoom timeline"]]
+            .map(([k, t]) => el("div", { class: "row" }, el("kbd", {}, k), el("span", { class: "muted" }, t))))));
+      return;
+    }
+    const { track, clip } = hit;
+    const num = (key, label, attrs = {}) => {
+      const i = el("input", { type: "number", value: clip[key], step: "1", ...attrs });
+      i.addEventListener("change", () => i.value !== "" && quiet(edit("PATCH", `/clips/${clip.id}`, { [key]: Number(i.value) })));
+      return field(label, i);
+    };
+    const kids = [
+      el("h3", {}, clip.id),
+      el("div", { class: "sub" }, track === "animation" ? (clip.mode === "cartridge" ? cat.cartridges.find((c) => c.id === clip.cartridgeId)?.title ?? clip.cartridgeId : "Code scene") : `${track} · ${clip.assetId}`),
+      el("div", { class: "pair" }, num("startFrame", "Start (frame)", { min: 0 }), num("durationFrames", "Length (frames)", { min: 1 })),
+      el("div", { class: "faint", style: { fontSize: "12px", marginTop: "-4px", marginBottom: "10px" } }, `${fmt(clip.startFrame, fps())} → ${fmt(clip.startFrame + clip.durationFrames, fps())}`),
+    ];
+    if (track !== "animation") kids.push(num("mediaStartFrame", "Trim: source start (frame)", { min: 0 }));
+    if (track === "audio") {
+      const vol = el("input", { type: "range", min: 0, max: 2, step: 0.05, value: clip.volume });
+      const out = el("span", { class: "mono" }, `${Math.round(clip.volume * 100)}%`);
+      vol.addEventListener("input", () => (out.textContent = `${Math.round(vol.value * 100)}%`));
+      vol.addEventListener("change", () => quiet(edit("PATCH", `/clips/${clip.id}`, { volume: Number(vol.value) })));
+      const role = el("select", { onchange: () => quiet(edit("PATCH", `/clips/${clip.id}`, { role: role.value })) },
+        [["voice", "Voice"], ["music", "Music (ducks under voice)"], ["sfx", "Sound effect"]].map(([v, t]) => el("option", { value: v, selected: clip.role === v }, t)));
+      kids.push(field("Volume", el("div", { class: "row" }, vol, out)), field("Role", role));
+    }
+    if (track === "video") {
+      const a = el("input", { type: "checkbox", checked: clip.hasAudio, onchange: () => quiet(edit("PATCH", `/clips/${clip.id}`, { hasAudio: a.checked })) });
+      kids.push(el("label", { class: "check" }, a, "Keep this clip's sound"));
+      kids.push(el("hr"), el("div", { class: "section-title" }, "Rough cut"),
+        el("p", { class: "muted", style: { fontSize: "12px", marginTop: 0 } }, "Removes silences (and um/uh when there is a transcript), closes the gaps and pulls later clips in."),
+        el("button", { class: "btn", onclick: () => roughCutDialog(clip) }, "✂ Cut silences…"));
+    }
+    if (track === "animation") {
+      kids.push(el("hr"));
+      if (clip.mode === "cartridge") {
+        const c = cat.cartridges.find((x) => x.id === clip.cartridgeId);
+        const form = schemaForm(c.props, clip.props ?? {});
+        kids.push(el("div", { class: "section-title" }, "Settings"), form.node,
+          el("button", { class: "btn primary", onclick: () => { try { quiet(edit("PATCH", `/clips/${clip.id}`, { props: form.read() }, "Shot updated")); } catch (e) { toast(e.message, "err"); } } }, "Apply"));
+      } else {
+        const src = el("textarea", { rows: 12, spellcheck: false }, clip.htmlSource ?? "");
+        kids.push(el("div", { class: "section-title" }, "Scene code"), src,
+          el("div", { class: "row", style: { marginTop: "8px" } },
+            el("button", { class: "btn primary", onclick: () => saveCode(clip, src.value) }, "Save & check"),
+            el("span", { class: "faint", style: { fontSize: "12px" } }, "or use ⌖ Select element")));
+      }
+      kids.push(el("hr"), el("div", { class: "section-title" }, "Sound hooks"), sfxEditor(clip));
+      const stills = el("div", { class: "stills" });
+      kids.push(el("hr"), el("div", { class: "section-title" }, "Check the look"),
+        el("button", { class: "btn", onclick: async (e) => {
+          e.target.disabled = true; e.target.textContent = "Rendering stills…";
+          try { const s = await api("POST", `/projects/${pid}/shots/${clip.id}/stills`); stills.replaceChildren(el("img", { src: s.sheetUrl, alt: `Four stills from ${clip.id}` })); }
+          catch (err) { toast(err.message, "err"); }
+          finally { e.target.disabled = false; e.target.textContent = "Render stills"; }
+        } }, "Render stills"), stills);
+    }
+    kids.push(el("hr"), el("div", { class: "row" },
+      track !== "animation" ? el("button", { class: "btn", onclick: () => splitSel() }, "✂ Split at playhead") : null,
+      el("button", { class: "btn danger", onclick: () => deleteSel() }, "Delete")));
+    right.replaceChildren(el("div", { class: "insp" }, kids));
+  }
+
+  function sfxEditor(clip) {
+    const tags = [...new Set([...Object.keys(cat.builtinSfx), ...(cat.soundPalettes[st.p.config.soundPaletteId]?.tags ?? [])])];
+    const hooks = (clip.sfxHooks ?? []).map((h) => ({ ...h }));
+    const box = el("div");
+    const draw = () => box.replaceChildren(
+      ...hooks.map((h, i) => el("div", { class: "arr-item" },
+        el("div", { class: "pair" },
+          field("When", el("select", { onchange: (e) => (h.event = e.target.value) }, ["onEnter", "onHighlight", "onExit"].map((v) => el("option", { value: v, selected: h.event === v }, v)))),
+          field("Offset (frames)", el("input", { type: "number", value: h.offsetFrames, onchange: (e) => (h.offsetFrames = Number(e.target.value)) }))),
+        el("div", { class: "row", style: { alignItems: "flex-end" } },
+          el("div", { class: "grow" }, field("Sound", el("input", { type: "text", value: h.sfxTag, list: "sfx-tags", onchange: (e) => (h.sfxTag = e.target.value) }))),
+          el("button", { class: "btn ghost icon", style: { marginBottom: "10px" }, "aria-label": "Remove sound", onclick: () => { hooks.splice(i, 1); draw(); } }, "✕")))),
+      el("datalist", { id: "sfx-tags" }, tags.map((t) => el("option", { value: t }))),
+      el("div", { class: "row" },
+        el("button", { class: "btn sm", onclick: () => { hooks.push({ event: "onEnter", offsetFrames: 0, sfxTag: "whoosh" }); draw(); } }, "+ Sound"),
+        el("button", { class: "btn sm primary", onclick: () => quiet(edit("PATCH", `/clips/${clip.id}`, { sfxHooks: hooks }, "Sounds saved")) }, "Save sounds")),
+      el("small", { class: "faint" }, "Built-ins, palette tags, or el:<prompt> for ElevenLabs (needs the server's key)."));
+    draw();
+    return box;
+  }
+
+  function elementInspector(shot, target, cs) {
+    const leaf = target.children.length === 0;
+    const hex = (c) => { const m = c.match(/\d+(\.\d+)?/g); return m ? "#" + m.slice(0, 3).map((x) => Number(x).toString(16).padStart(2, "0")).join("") : "#000000"; };
+    const text = leaf ? el("textarea", { rows: 3, style: { fontFamily: "var(--font)", fontSize: "13px" } }, target.textContent) : null;
+    const color = el("input", { type: "color", value: hex(cs.color) });
+    const bg = el("input", { type: "color", value: hex(cs.backgroundColor) });
+    const useBg = el("input", { type: "checkbox", checked: !/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor) });
+    const size = el("input", { type: "number", value: parseFloat(cs.fontSize), min: 4, max: 800 });
+    const weight = el("select", {}, [300, 400, 500, 600, 700, 800, 900].map((w) => el("option", { value: w, selected: String(w) === cs.fontWeight }, w)));
+    const opacity = el("input", { type: "range", min: 0, max: 1, step: 0.05, value: cs.opacity });
+    const timed = target.classList.contains("clip");
+    const start = timed ? el("input", { type: "number", step: "0.05", min: 0, value: target.getAttribute("data-start") }) : null;
+    const dur = timed ? el("input", { type: "number", step: "0.05", min: 0.05, value: target.getAttribute("data-duration") }) : null;
+    right.replaceChildren(el("div", { class: "insp" },
+      el("h3", {}, `#${target.id}`),
+      el("div", { class: "sub" }, `<${target.tagName.toLowerCase()}> in ${shot.id} · edits change the scene code, no AI needed`),
+      text ? field("Text", text) : el("p", { class: "faint" }, "This element holds other elements; select one of them to edit its text."),
+      el("div", { class: "pair" }, field("Text colour", color), field("Size (px)", size)),
+      el("div", { class: "pair" }, field("Weight", weight), field("Opacity", opacity)),
+      el("label", { class: "check" }, useBg, "Background", bg),
+      timed ? el("div", { class: "pair" }, field("Appears at (s)", start), field("Lasts (s)", dur)) : null,
+      el("div", { class: "row" },
+        el("button", { class: "btn primary", onclick: async () => {
+          const patch = { style: { color: color.value, "font-size": `${size.value}px`, "font-weight": weight.value, opacity: opacity.value, background: useBg.checked ? bg.value : null } };
+          if (text && text.value !== target.textContent) patch.text = text.value;
+          if (timed) { patch.start = Number(start.value); patch.duration = Number(dur.value); }
+          await quiet(edit("PATCH", `/shots/${shot.id}/elements/${encodeURIComponent(target.id)}`, { patch }, "Element updated"));
+          overlay.style.display = "none";
+        } }, "Apply"),
+        el("button", { class: "btn", onclick: () => select(shot.id) }, "Back to shot"))));
+  }
+
+  async function saveCode(clip, html) {
+    const r = await edit("POST", "/shots/code", { shotId: clip.id, startFrame: clip.startFrame, durationFrames: clip.durationFrames, htmlSource: html }).catch(() => null);
+    if (!r) return;
+    if (r.checkOk) toast("Scene saved and passes the check", "ok");
+    else modal("The scene saved, but the check found problems", el("pre", { class: "code" }, r.findings.map((f) => `${f.severity ?? ""} ${f.code ?? ""} ${f.message ?? JSON.stringify(f)}`).join("\n")));
+  }
+
+  // -- left panel: media / shots / style
+  let tab = "media";
+  /** Where this video is in the flow: type → style → script → build → export. Each step opens the place to do it. */
+  const pendingRestyle = () => st.p.config.artStyleId ? st.p.tracks.animation.filter((s) => s.styleId !== st.p.config.artStyleId).sort((a, b) => a.startFrame - b.startFrame) : [];
+  const styleTitle = (id) => cat.artStyles.find((s) => s.id === id)?.title ?? id;
+  const restylePrompt = () => `Rebuild every shot of project "${pid}" in the ${styleTitle(st.p.config.artStyleId)} art style. This is a rebuild, not a recolour: for each shot that get_project_context lists under restyle.pending, call get_art_style and write a new scene from scratch with that style's drawing, characters, camera and motion (use its prompts and recipe), keeping what the shot says and its timing. Replace it with create_code_scene using the same shotId, check it with render_shot_stills, then do the next one.`;
+
+  /** After an art style change: colours change at once; the drawings and animation need a rebuild by an AI agent. */
+  function restyleDialog() {
+    const n = pendingRestyle().length, name = styleTitle(st.p.config.artStyleId);
+    const copyBtn = el("button", { class: "btn primary", onclick: async () => { await navigator.clipboard.writeText(restylePrompt()); copyBtn.textContent = "Copied: paste it to Claude"; } }, "Copy request for Claude");
+    modal(`Rebuild the video as ${name}?`, el("div", { class: "restyle" },
+      el("p", {}, `The colours and fonts are already ${name}. The ${n} shot${n === 1 ? "" : "s"} below were drawn in another style, so their pictures, characters and motion still look like the old one.`),
+      el("p", {}, "Rebuilding redraws each shot from scratch in the new style, using the style's recipe and the prompts behind its sample film. The words and timing stay the same. Each shot is rebuilt and checked one at a time, and the list below updates as they finish."),
+      el("p", { class: "faint" }, "Rebuilding writes new scene code, so it's done by Claude (or another agent) connected to Edigator. Copy the request and paste it to Claude. The built-in AI Editor can't write scene code."),
+      el("ul", { class: "restyle-list" }, pendingRestyle().map((s) => el("li", {}, el("b", {}, s.id), el("span", { class: "faint" }, s.styleId ? ` · was ${styleTitle(s.styleId)}` : " · built before styles")))),
+    ), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Not now"),
+      copyBtn,
+    ]);
+  }
+
+  function drawSteps() {
+    const c = st.p.config, fmtNow = c.height > c.width ? "vertical" : "wide";
+    const openLook = () => { tab = "look"; renderLeft(); };
+    const steps = [
+      ["Type", !!c.videoType, openLook, "Choose what kind of video this is"],
+      ["Style", !!c.artStyleId, () => browseArtStyles(fmtNow, c.artStyleId), "Choose the art style"],
+      ["Script", !!c.brief?.script, openLook, "Write or approve the script"],
+      ["Build", (st.p.tracks.video.length + st.p.tracks.animation.length) > 0, () => setAi(true), "Build the shots (AI Editor or your agent)"],
+      ...(c.artStyleId && st.p.tracks.animation.length ? [[pendingRestyle().length ? `Rebuild ${pendingRestyle().length} shots` : "In style", !pendingRestyle().length, restyleDialog, "Redraw every shot in the chosen art style"]] : []),
+      ["Export", false, () => exportDialog(), "Render the MP4"],
+    ];
+    const next = steps.findIndex(([, done]) => !done);
+    stepsBar.replaceChildren(...steps.map(([label, done, go, hint], i) => el("button", { type: "button", title: hint,
+      class: `ps${done ? " done" : ""}${i === next ? " next" : ""}`, onclick: go }, el("b", {}, done ? "✓" : String(i + 1)), label)));
+  }
+
+  function renderLeft() {
+    const tabs = el("div", { class: "tabs", role: "tablist" }, [["media", "Media"], ["shots", "Shots"], ["look", "Art style"], ["style", "Tune & sound"]].map(([k, t]) =>
+      el("button", { role: "tab", "aria-selected": String(tab === k), onclick: () => { tab = k; renderLeft(); } }, t)));
+    const pane = el("div", { class: "pane", role: "tabpanel" });
+    const parts = tab === "media" ? mediaPane() : tab === "shots" ? shotsPane() : tab === "look" ? artStylePane() : stylePane();
+    pane.append(...parts.flat(Infinity).filter(Boolean));
+    left.replaceChildren(tabs, pane);
+  }
+
+  function mediaPane() {
+    const fileInput = el("input", { type: "file", multiple: true, accept: "video/*,audio/*,image/*", class: "sr-only", onchange: () => uploadFiles([...fileInput.files]) });
+    const drop = el("div", { class: "drop", tabindex: 0, role: "button", onclick: () => fileInput.click(), onkeydown: (e) => (e.key === "Enter" || e.key === " ") && fileInput.click(),
+      ondragover: (e) => { e.preventDefault(); drop.classList.add("over"); }, ondragleave: () => drop.classList.remove("over"),
+      ondrop: (e) => { e.preventDefault(); drop.classList.remove("over"); uploadFiles([...e.dataTransfer.files]); } },
+    el("b", {}, "Drop files or click to upload"), el("div", { style: { fontSize: "12px", marginTop: "4px" } }, "Video, audio or images"), fileInput);
+    const assets = Object.values(st.p.assets);
+    return [drop, uploads,
+      el("div", { class: "section-title" }, `Media (${assets.length})`),
+      assets.length ? assets.map((a) => {
+        const job = [...st.jobs.values()].find((j) => j.kind === "ingest" && j.assetId === a.id && j.state === "running");
+        return el("div", { class: "asset" },
+          el("div", { class: `kind ${a.kind}` }, a.kind.slice(0, 3).toUpperCase()),
+          el("div", { class: "grow" },
+            el("div", { class: "name", title: a.id }, a.id),
+            el("div", { class: "meta" }, [a.durationSec ? `${a.durationSec.toFixed(1)}s` : null, a.width ? `${a.width}×${a.height}` : null, a.transcript ? `${a.transcript.length} words` : null, job ? `preparing: ${job.step}…` : null].filter(Boolean).join(" · "))),
+          el("div", { class: "row", style: { gap: "4px" } },
+            a.kind !== "audio" ? el("button", { class: "btn sm", title: "Add to the end of the video track", onclick: () => addMedia(a, "video") }, "+ Video") : null,
+            a.kind === "audio" ? el("button", { class: "btn sm", title: "Add at playhead as voice", onclick: () => addMedia(a, "audio", "voice") }, "+ Voice") : null,
+            a.kind === "audio" ? el("button", { class: "btn sm", title: "Add at playhead as music", onclick: () => addMedia(a, "audio", "music") }, "+ Music") : null,
+            a.kind !== "image" ? el("button", { class: "btn sm ghost", title: "Import a transcript (JSON words with start/end seconds)", "aria-label": `Transcript for ${a.id}`, onclick: () => transcriptDialog(a) }, "Tx") : null));
+      }) : el("p", { class: "faint" }, "Nothing yet.")];
+  }
+  const uploads = el("div");
+  function uploadFiles(files) {
+    for (const f of files) {
+      const bar = el("i");
+      const row = el("div", { style: { marginBottom: "10px" } }, el("div", { class: "row", style: { fontSize: "12px", marginBottom: "4px" } }, el("span", { class: "grow name" }, f.name), el("span", { class: "muted" }, "uploading")), el("div", { class: "progress" }, bar));
+      uploads.append(row);
+      const x = new XMLHttpRequest();
+      x.open("POST", `/api/projects/${pid}/upload?name=${encodeURIComponent(f.name)}`);
+      x.upload.onprogress = (e) => e.lengthComputable && (bar.style.width = `${(e.loaded / e.total) * 100}%`);
+      x.onload = async () => {
+        row.remove();
+        let j = {};
+        try { j = JSON.parse(x.responseText); } catch {}
+        if (x.status >= 300) return toast(`${f.name}: ${j.error ?? x.status}`, "err");
+        toast(`${f.name} added`, "ok");
+        await reload();
+        if (tl.endFrame() === 0 && j.kind !== "audio") addMedia(st.p.assets[j.assetId], "video");
+      };
+      x.onerror = () => { row.remove(); toast(`${f.name}: upload failed`, "err"); };
+      x.send(f);
+    }
+  }
+  function uniqueId(base) {
+    const taken = new Set([...st.p.tracks.video, ...st.p.tracks.animation, ...st.p.tracks.audio].map((c) => c.id));
+    const b = base.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^[^a-z]+/, "").slice(0, 40) || "clip";
+    let n = 1;
+    while (taken.has(`${b}-${n}`)) n++;
+    return `${b}-${n}`;
+  }
+  function addMedia(a, track, role) {
+    const start = track === "video" ? st.p.tracks.video.reduce((m, c) => Math.max(m, c.startFrame + c.durationFrames), 0) : st.frame;
+    const body = { track, clipId: uniqueId(track === "video" ? "clip" : role), assetId: a.id, startFrame: start };
+    if (a.kind === "image") body.durationFrames = 5 * fps();
+    if (role) body.role = role;
+    if (role === "music") body.volume = 0.5;
+    return quiet(edit("POST", "/clips", body));
+  }
+
+  function shotsPane() {
+    const cur = st.p.config.artStyleId, pending = pendingRestyle();
+    return [
+      st.p.tracks.animation.length ? [
+        el("div", { class: "section-title" }, "Shots in this video"),
+        pending.length ? el("button", { class: "btn primary", style: { width: "100%", marginBottom: "8px", whiteSpace: "normal", lineHeight: "1.3" }, onclick: restyleDialog }, `Rebuild ${pending.length} shot${pending.length === 1 ? "" : "s"} in ${styleTitle(cur)}`) : null,
+        el("ul", { class: "restyle-list" }, [...st.p.tracks.animation].sort((a, b) => a.startFrame - b.startFrame).map((s) => el("li", {},
+          el("b", {}, s.id), cur ? el("span", { class: s.styleId === cur ? "ok" : "warn" }, s.styleId === cur ? " · in style" : " · old style, needs rebuild") : null))),
+      ] : null,
+      el("div", { class: "section-title" }, "Ready-made shots"),
+      el("p", { class: "faint", style: { fontSize: "12px", marginTop: 0 } }, "Added at the playhead. Change their settings on the right."),
+      cat.cartridges.map((c) => el("div", { class: "cart", tabindex: 0, role: "button", onclick: () => cartridgeDialog(c), onkeydown: (e) => e.key === "Enter" && cartridgeDialog(c) },
+        el("b", {}, c.title), el("p", {}, c.description))),
+      el("div", { class: "section-title", style: { marginTop: "18px" } }, "Bespoke"),
+      el("div", { class: "cart", tabindex: 0, role: "button", onclick: () => codeDialog(), onkeydown: (e) => e.key === "Enter" && codeDialog() },
+        el("b", {}, "Code scene"), el("p", {}, "Any HTML + GSAP animation. Usually written by an agent; edit it by hand with ⌖ Select element.")),
+    ];
+  }
+  function cartridgeDialog(c) {
+    const form = schemaForm(c.props, {});
+    const secs = el("input", { type: "number", min: 0.5, max: 600, step: 0.5, value: 4 });
+    modal(`Add: ${c.title}`, el("div", {}, el("p", { class: "muted", style: { marginTop: 0 } }, c.description), field("Length (seconds)", secs), form.node), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async () => {
+        let props;
+        try { props = form.read(); } catch (e) { return toast(e.message, "err"); }
+        const id = uniqueId(c.id);
+        const r = await edit("POST", "/shots/cartridge", { shotId: id, cartridgeId: c.id, startFrame: st.frame, durationFrames: Math.max(1, Math.round(Number(secs.value) * fps())), props }).catch(() => null);
+        if (r) { $("#modal").close(); select(id); }
+      } }, "Add shot"),
+    ]);
+  }
+  function codeDialog() {
+    const id = uniqueId("scene");
+    const { width: W, height: H } = st.p.config;
+    const starter = `<template>
+<style>
+  #root { position: absolute; inset: 0; display: grid; place-items: center; }
+  #${id}-title { font: 800 ${Math.round(H / 10)}px var(--font-body), sans-serif; color: var(--color-fg); margin: 0; }
+</style>
+<div id="root" data-composition-id="${id}" data-width="${W}" data-height="${H}">
+  <h1 id="${id}-title" class="clip" data-start="0" data-duration="3">Hello</h1>
+</div>
+<script>
+  const tl = gsap.timeline({ paused: true });
+  tl.fromTo("#${id}-title", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.6, ease: "power3.out" }, 0);
+  window.__timelines["${id}"] = tl;
+</script>
+</template>`;
+    const src = el("textarea", { rows: 18, spellcheck: false }, starter);
+    const secs = el("input", { type: "number", min: 0.5, step: 0.5, value: 3 });
+    modal("New code scene", el("div", {}, field("Length (seconds)", secs), field("Scene file", src, "Times inside are seconds from the start of the shot.")), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async () => {
+        $("#modal").close();
+        await saveCode({ id, startFrame: st.frame, durationFrames: Math.max(1, Math.round(Number(secs.value) * fps())) }, src.value);
+        select(id);
+      } }, "Add & check"),
+    ]);
+  }
+
+  // The film's art style: shown on an artboard; changing it restyles every shot and tells agents which recipe to follow.
+  function artStylePane() {
+    const fmt = st.p.config.height > st.p.config.width ? "vertical" : "wide";
+    const cur = cat.artStyles.find((s) => s.id === st.p.config.artStyleId);
+    return [
+      el("div", { class: "section-title" }, "Art style"),
+      cur ? [el("div", { class: "ab-frame side" }, artboard(cur, { format: fmt, size: "big" })), styleDetails(cur, cat.artGroups)]
+        : el("p", { class: "muted", style: { marginTop: 0 } }, "No art style yet. Pick one so every shot (and any agent) builds in the same look."),
+      el("button", { class: "btn primary", style: { width: "100%", marginTop: "12px" }, onclick: () => browseArtStyles(fmt, cur?.id) }, cur ? "Change art style…" : "Choose an art style…"),
+      el("small", { class: "faint", style: { display: "block", marginTop: "8px" } }, "Agents read this style from the project and build every new shot in it."),
+      briefSection(),
+    ];
+  }
+
+  /** The video type, topic and script the agent builds from. */
+  function briefSection() {
+    const vt = cat.videoTypes.find((t) => t.id === st.p.config.videoType);
+    const b = st.p.config.brief ?? { topic: "", script: "" };
+    const type = el("select", {}, el("option", { value: "" }, "Choose…"), cat.videoTypes.map((t) => el("option", { value: t.id, selected: t.id === vt?.id }, `${t.icon} ${t.title}`)));
+    const topic = el("input", { type: "text", value: b.topic, placeholder: "What is it about?" });
+    const script = el("textarea", { rows: 10, placeholder: "No script yet. Ask your agent to write one: it uses the humanizer and checks with you first." });
+    script.value = b.script;
+    return [
+      el("div", { class: "section-title", style: { marginTop: "22px" } }, "Video & script"),
+      field("Type of video", type, vt ? `Built with: ${vt.tools.join(", ")}` : undefined),
+      field("Topic", topic),
+      field("Script", script),
+      el("button", { class: "btn", style: { width: "100%" }, onclick: () => edit("POST", "/brief",
+        { ...(type.value ? { videoType: type.value } : {}), topic: topic.value.trim(), script: script.value.trim() }, "Saved") }, "Save video & script"),
+    ];
+  }
+
+  function browseArtStyles(fmt, currentId) {
+    let chosen = currentId ?? cat.artStyles.find((s) => s.formats.includes(fmt)).id;
+    const board = el("div", { class: "ab-panel" });
+    const draw = () => board.replaceChildren(...stylePanel(cat.artStyles.find((x) => x.id === chosen), fmt, cat.artGroups));
+    const gallery = styleGallery({ styles: cat.artStyles, groups: cat.artGroups, format: fmt, selected: chosen, onPick: (s) => { chosen = s.id; draw(); } });
+    draw();
+    const d = $("#modal");
+    d.classList.add("wide");
+    d.addEventListener("close", () => d.classList.remove("wide"), { once: true });
+    modal("Art styles", el("div", { class: "ab-layout" }, gallery.node, board), [
+      el("button", { class: "btn", onclick: () => d.close() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async () => {
+        const s = cat.artStyles.find((x) => x.id === chosen);
+        d.close();
+        await quiet(edit("POST", "/style", { artStyle: chosen }, `Colours and fonts: ${s.title}`));
+        if (pendingRestyle().length) restyleDialog();
+      } }, "Apply to every shot"),
+    ]);
+  }
+
+  function stylePane() {
+    const active = st.p.stylePacks.find((s) => s.id === st.p.config.stylePackId)?.tokens ?? {};
+    const tokenInputs = Object.entries(active).map(([k, v]) => {
+      const isColor = /^#[0-9a-f]{6}$/i.test(v);
+      const i = el("input", { type: isColor ? "color" : "text", value: v, onchange: () => quiet(edit("POST", "/style", { tokens: { [k]: i.value } })) });
+      return field(k.replace(/^color-/, "").replace(/-/g, " "), i);
+    });
+    const cap = st.p.tracks.captions;
+    const capOn = el("input", { type: "checkbox", checked: cap.enabled, onchange: () => quiet(edit("POST", "/captions", { enabled: capOn.checked })) });
+    const capStyle = el("select", { onchange: () => quiet(edit("POST", "/captions", { style: capStyle.value })) }, [["pop", "Pop"], ["karaoke", "Karaoke"], ["minimal", "Minimal"]].map(([v, t]) => el("option", { value: v, selected: cap.style === v }, t)));
+    const capWords = el("input", { type: "number", min: 1, max: 8, value: cap.wordsPerLine, onchange: () => quiet(edit("POST", "/captions", { wordsPerLine: Number(capWords.value) })) });
+    return [
+      el("div", { class: "section-title" }, "Basic looks"),
+      el("div", { class: "options", style: { gridTemplateColumns: "1fr 1fr" } }, Object.entries(cat.stylePacks).filter(([id]) => !cat.artStyles.some((s) => s.id === id)).map(([id, s]) =>
+        el("button", { class: "option", onclick: () => quiet(edit("POST", "/style", { stylePack: id }, `Look: ${s.title}`)) },
+          el("div", { class: "swatches" }, ["color-bg", "color-fg", "color-accent"].map((k) => el("i", { style: { background: s.tokens[k] } }))), el("b", {}, s.title)))),
+      el("div", { class: "section-title", style: { marginTop: "16px" } }, "Fine-tune"), tokenInputs,
+      el("div", { class: "section-title", style: { marginTop: "16px" } }, "Captions"),
+      el("label", { class: "check" }, capOn, "Word-synced captions"),
+      el("div", { class: "pair" }, field("Style", capStyle), field("Words per line", capWords)),
+      cap.words.length ? null : el("small", { class: "faint" }, "Captions need a transcript: import one in Media (Tx)."),
+      el("div", { class: "section-title", style: { marginTop: "16px" } }, "Sound palette"),
+      el("select", { onchange: (e) => quiet(edit("POST", "/style", { soundPalette: e.target.value })) },
+        Object.entries(cat.soundPalettes).map(([id, s]) => el("option", { value: id, selected: st.p.config.soundPaletteId === id }, s.title))),
+      el("small", { class: "faint", style: { display: "block", marginTop: "6px" } }, "Music ducks under voice and the export is normalised to −14 LUFS."),
+    ];
+  }
+
+  // -- dialogs
+  function roughCutDialog(clip) {
+    const min = el("input", { type: "number", min: 0.1, max: 5, step: 0.05, value: 0.4 });
+    const pad = el("input", { type: "number", min: 0, max: 0.5, step: 0.02, value: 0.08 });
+    const fill = el("input", { type: "checkbox", checked: true });
+    modal(`Cut silences from ${clip.id}`, el("div", {},
+      el("div", { class: "pair" }, field("Shortest pause to cut (s)", min), field("Breathing room (s)", pad)),
+      el("label", { class: "check" }, fill, "Also cut um, uh and other fillers (needs a transcript)")), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = "Cutting…";
+        const r = await edit("POST", `/clips/${clip.id}/rough-cut`, { minSilenceSec: Number(min.value), padSec: Number(pad.value), removeFillers: fill.checked }).catch(() => null);
+        $("#modal").close();
+        if (r) { toast(`Removed ${r.removedSec}s in ${r.pieces} pieces${r.fillersRemoved ? `, ${r.fillersRemoved} fillers` : ""}. Undo with ⌘Z.`, "ok"); select(null); }
+      } }, "Cut"),
+    ]);
+  }
+  function transcriptDialog(a) {
+    const box = el("textarea", { rows: 10, spellcheck: false, placeholder: '[{"text":"Hello","start":0.1,"end":0.5}, …]' });
+    const file = el("input", { type: "file", accept: ".json,application/json", onchange: async () => (box.value = await file.files[0].text()) });
+    modal(`Transcript for ${a.id}`, el("div", {},
+      el("p", { class: "muted", style: { marginTop: 0 } }, "Word timings in seconds of the source file. Whisper-style JSON (segments → words) also works."),
+      field("JSON file", file), field("…or paste", box)), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async () => {
+        let words;
+        try { words = JSON.parse(box.value); } catch { return toast("That is not valid JSON", "err"); }
+        const r = await edit("POST", `/transcript/${a.id}`, { words }, "Transcript imported").catch(() => null);
+        if (r) $("#modal").close();
+      } }, "Import"),
+    ]);
+  }
+  async function runCheck() {
+    toast("Checking…");
+    try {
+      const c = await api("POST", `/projects/${pid}/check`);
+      if (c.ok) toast("Everything passes the HyperFrames check", "ok");
+      else modal("Check found problems", el("pre", { class: "code" }, c.findings.map((f) => `${f.severity ?? ""} ${f.code ?? ""} ${f.message ?? JSON.stringify(f)}`).join("\n")));
+    } catch (e) { toast(e.message, "err"); }
+  }
+  function mcpHelp() {
+    const cfg = JSON.stringify({ mcpServers: { edigator: { type: "http", url: `${location.origin}/mcp` } } }, null, 2);
+    modal("Let an AI agent edit this video", el("div", {},
+      el("p", { style: { marginTop: 0 } }, "Any MCP client (Claude Code, Claude Desktop, Cursor…) can edit this project. Changes appear here live, and you can undo them."),
+      el("div", { class: "section-title" }, "Claude Code"),
+      el("pre", { class: "code" }, `claude mcp add --transport http edigator ${location.origin}/mcp`),
+      el("div", { class: "section-title", style: { marginTop: "14px" } }, "Other clients (JSON)"),
+      el("pre", { class: "code" }, cfg),
+      el("p", { class: "muted" }, "Then ask: ", el("i", {}, `“Open project ${pid}, cut the silences, add a title card and a lower third, and export.”`))));
+  }
+
+  // -- export
+  let exportJob = null;
+  function exportDialog() {
+    if (tl.endFrame() === 0) return toast("Add something to the timeline first", "err");
+    const name = el("input", { type: "text", value: `${pid}-v${st.p.version}` });
+    const body = el("div", {}, field("File name", name, "Unchanged parts come from the cache, so re-exports are fast."));
+    modal("Export MP4", body, [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async () => {
+        try { exportJob = await api("POST", `/projects/${pid}/export`, { name: name.value }); st.jobs.set(exportJob.id, exportJob); exportProgress(); }
+        catch (e) { toast(e.message, "err"); }
+      } }, "Start export"),
+    ]);
+  }
+  function exportProgress() {
+    const j = st.jobs.get(exportJob.id) ?? exportJob;
+    const stages = [["build", "Prepare"], ["picture", "Picture"], ["sound", "Sound"], ["mux", "Finish"]];
+    const at = stages.findIndex(([k]) => k === j.progress?.stage);
+    const row = ([k, t], i) => {
+      const done = j.state === "done" || i < at;
+      const pct = done ? 100 : i === at ? (k === "picture" && j.progress?.total ? (j.progress.done / j.progress.total) * 100 : 40) : 0;
+      return el("div", { class: "stage-item" }, el("span", {}, t), el("div", { class: "progress" }, el("i", { style: { width: `${pct}%` } })),
+        el("span", { class: "muted mono" }, k === "picture" && j.progress?.total ? `${j.progress.done}/${j.progress.total}` : done ? "✓" : ""));
+    };
+    const body = el("div", {},
+      el("div", { class: "stage-list" }, stages.map(row)),
+      j.state === "error" ? el("p", { style: { color: "var(--danger)" } }, j.error) : null,
+      j.state === "done" ? el("div", {},
+        el("video", { class: "result", src: j.url, controls: true }),
+        el("p", { class: "muted" }, `${j.result?.chunks} chunks: ${j.result?.rendered} rendered, ${j.result?.cached} from cache.`)) : null);
+    modal(j.state === "done" ? "Export ready" : j.state === "error" ? "Export failed" : "Exporting…", body,
+      j.state === "done" ? [el("a", { class: "btn primary", href: j.url, download: "" }, "Download MP4")] : []);
+  }
+
+  // -- clip actions
+  function splitSel() {
+    const hit = st.sel && findClip(st.sel);
+    if (!hit) return toast("Select a clip first");
+    if (hit.track === "animation") return toast("Shots can't be split; shorten one and add another");
+    quiet(edit("POST", `/clips/${st.sel}/split`, { atFrame: st.frame }));
+  }
+  function deleteSel() {
+    if (!st.sel) return toast("Select a clip first");
+    const id = st.sel;
+    select(null);
+    quiet(edit("DELETE", `/clips/${id}`, undefined, `Deleted ${id} — ⌘Z to undo`));
+  }
+
+  // -- keyboard
+  const onKey = (e) => {
+    if (e.target.closest?.("input, textarea, select, [contenteditable], #ai-editor, #ai-editor-toggle") || $("#modal").open) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+    else if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); quiet(edit("POST", e.shiftKey ? "/redo" : "/undo")); }
+    else if (e.key === "s" && !mod) splitSel();
+    else if ((e.key === "Backspace" || e.key === "Delete") && st.sel) { e.preventDefault(); deleteSel(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); seek(st.frame - (e.shiftKey ? fps() : 1)); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); seek(st.frame + (e.shiftKey ? fps() : 1)); }
+    else if (e.key === "Escape") { setSelecting(false); select(null); }
+    else if (e.key === "=" || e.key === "+") tl.zoom(tl.ppf * 1.4);
+    else if (e.key === "-") tl.zoom(tl.ppf / 1.4);
+  };
+  addEventListener("keydown", onKey);
+
+  // -- live updates from agents, ingest and exports
+  const es = new EventSource(`/api/projects/${pid}/events`);
+  const refresh = debounce(() => reload().catch(() => {}), 150);
+  es.addEventListener("project", (e) => {
+    const m = JSON.parse(e.data);
+    if (m.version > (st.p?.version ?? -1)) { refresh(); if (m.by === "agent") toast("An agent changed the project"); }
+  });
+  es.addEventListener("job", (e) => {
+    const j = JSON.parse(e.data);
+    st.jobs.set(j.id, { ...st.jobs.get(j.id), ...j });
+    if (j.kind === "ingest" && tab === "media") renderLeft();
+    if (exportJob && j.id === exportJob.id && $("#modal").open) exportProgress();
+    if (j.kind === "export" && j.state === "done" && !$("#modal").open) toast("Export ready", "ok");
+  });
+
+  teardown = () => { ai.dispose(); es.close(); cancelAnimationFrame(raf); removeEventListener("keydown", onKey); };
+
+  try { await reload(); }
+  catch (e) { $("#app").replaceChildren(el("div", { class: "home" }, el("h1", {}, "Project not found"), el("p", { class: "muted" }, e.message), el("a", { href: "#/" }, "← All projects"))); return; }
+  tl.fit();
+  seek(0);
+}
