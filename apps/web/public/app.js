@@ -62,11 +62,11 @@ function captionSample(s) {
   if (s.stroke) for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; shadow.push(`${(Math.cos(a) * s.stroke * k).toFixed(1)}px ${(Math.sin(a) * s.stroke * k).toFixed(1)}px 0 #000`); }
   if (s.glow) shadow.push(`0 0 7px ${s.glow}`);
   shadow.push("0 1px 4px rgba(0,0,0,.6)");
-  const words = (s.words === 1 ? ["MONEY"] : ["save", "your", "money"]).map((w) => (s.upper ? w.toUpperCase() : w));
-  const on = s.words === 1 ? 0 : 1;
-  return el("div", { class: "cap-sample", "aria-hidden": "true", style: { fontFamily: `${s.font}, sans-serif`, fontWeight: s.weight, fontSize: `${Math.max(13, s.size * k * (s.words === 1 ? 0.8 : 0.42))}px`, textShadow: shadow.join(", ") } },
+  const words = (s.words === 1 ? ["money"] : s.words === 2 || s.upper ? ["your", "money"] : ["save", "your", "money"]).map((w) => (s.upper ? w.toUpperCase() : w));
+  const on = s.words === 1 ? 0 : words.length - 2;
+  return el("div", { class: "cap-sample", "aria-hidden": "true", style: { fontFamily: `${s.font}, sans-serif`, fontWeight: s.weight, fontSize: `${s.words === 1 ? 20 : s.upper ? 15 : 13}px`, textShadow: shadow.join(", ") } },
     el("span", { style: { background: s.box ?? "transparent", padding: s.box ? "2px 6px" : 0, borderRadius: "4px" } },
-      words.map((w, i) => el("span", { style: { color: i === on ? s.active : i === 2 && s.keyword ? s.keyword : s.color, background: i === on && s.activeBox ? s.activeBox : "transparent", padding: "0 3px", borderRadius: "3px" } }, w))));
+      words.map((w, i) => el("span", { style: { color: i === on ? s.active : i === words.length - 1 && s.keyword ? s.keyword : s.color, background: i === on && s.activeBox ? s.activeBox : "transparent", padding: "0 3px", borderRadius: "3px" } }, w))));
 }
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
@@ -1302,7 +1302,7 @@ async function editorView(pid) {
     modal(`${shorts.length} clips`, el("div", {},
       el("p", { class: "muted small", style: { marginTop: 0 } }, "The score is a rule of thumb (a complete thought, a strong first 3 seconds, no dead air, good pace and length), not a prediction of views."),
       el("ol", { class: "shorts-list" }, shorts.map((s) => el("li", {},
-        el("div", { class: "row" }, el("b", { class: "score", title: "Out of 100" }, String(s.score)), el("a", { href: `#/p/${s.projectId}`, onclick: () => $("#modal").close() }, s.title), el("span", { class: "muted small" }, `${Math.round(s.endSec - s.startSec)} s`)),
+        el("div", { class: "row" }, el("b", { class: "score", title: "Out of 100" }, String(s.score)), el("a", { href: `#/p/${s.projectId}`, onclick: () => $("#modal").close() }, s.title), el("span", { class: "muted small", style: { whiteSpace: "nowrap" } }, `${Math.round(s.endSec - s.startSec)} s`)),
         el("div", { class: "muted small" }, s.reason, s.framing ? ` Framing: ${s.framing}.` : ""),
         el("div", { class: "small faint" }, s.hashtags.join(" ")))))), [
       el("button", { class: "btn", onclick: () => $("#modal").close() }, "Close"),

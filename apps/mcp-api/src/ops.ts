@@ -423,7 +423,7 @@ export async function makeShorts(id: string, input: z.input<typeof ShortsOptions
       p.assets[asset.id] = structuredClone(src); // the long video's proxy, silences and words: nothing to listen to again
       p.tracks.video = [{ id: "clip-1", assetId: asset.id, startFrame: 0, mediaStartFrame: Math.round(m.start * fps), durationFrames: Math.round((m.end - m.start) * fps), hasAudio: true, ...(frame.crop ? { crop: frame.crop } : {}) }];
       p.tracks.captions = { ...p.tracks.captions, enabled: true, style: a.captionStyle, wordsPerLine: style.words, emoji: a.emoji };
-      if (a.hookCard) p.tracks.animation = [{ id: "hook", mode: "hyperframes_html", startFrame: 0, durationFrames: Math.round(1.5 * fps), sfxHooks: [], htmlSource: hookCardScene("hook", cardText(m.title), { width, height, durationSec: 1.5 }) }];
+      if (a.hookCard) p.tracks.animation = [{ id: "hook", mode: "hyperframes_html", startFrame: 0, durationFrames: Math.round(1.5 * fps), sfxHooks: [], htmlSource: hookCardScene("hook", cardText(m.title), { width, height, durationSec: 1.5 }), ...(p.config.artStyleId ? { styleId: p.config.artStyleId } : {}) }];
       p.config.short = { source: id, startSec: +m.start.toFixed(2), endSec: +m.end.toFixed(2), score: m.score, reason: m.reason, title: m.title, description: m.description, hashtags: m.hashtags };
       rebuildCaptions(p);
     }, { record: false, by });
