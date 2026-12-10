@@ -888,6 +888,11 @@ async function editorView(pid) {
         el("p", { class: "muted", style: { fontSize: "12px", marginTop: 0 } }, "Removes silences (and um/uh when there is a transcript), closes the gaps and pulls later clips in."),
         el("button", { class: "btn", onclick: () => roughCutDialog(clip) }, icon("split", 16), "Cut silences…"));
     }
+    if (track !== "animation" && transcribed(clip)) {
+      kids.push(el("hr"), el("div", { class: "section-title" }, "Edit by text"),
+        el("p", { class: "muted", style: { fontSize: "12px", marginTop: 0 } }, "Delete words in the transcript and the video is cut to match."),
+        el("button", { class: "btn", onclick: () => { tab = "text"; renderLeft(); } }, "Open transcript"));
+    }
     if (track === "animation") {
       kids.push(el("hr"));
       if (clip.mode === "cartridge") {
@@ -1017,12 +1022,127 @@ async function editorView(pid) {
   }
 
   function renderLeft() {
-    const tabs = el("div", { class: "tabs", role: "tablist" }, [["media", "Media"], ["shots", "Shots"], ["look", "Style"], ["style", "Sound"]].map(([k, t]) =>
+    const tabs = el("div", { class: "tabs", role: "tablist" }, [["media", "Media"], ["text", "Transcript"], ["shots", "Shots"], ["look", "Style"], ["style", "Sound"]].map(([k, t]) =>
       el("button", { role: "tab", "aria-selected": String(tab === k), onclick: () => { tab = k; renderLeft(); } }, t)));
     const pane = el("div", { class: "pane", role: "tabpanel" });
-    const parts = tab === "media" ? mediaPane() : tab === "shots" ? shotsPane() : tab === "look" ? artStylePane() : stylePane();
+    const parts = tab === "media" ? mediaPane() : tab === "text" ? transcriptPane() : tab === "shots" ? shotsPane() : tab === "look" ? artStylePane() : stylePane();
     pane.append(...parts.flat(Infinity).filter(Boolean));
     left.replaceChildren(tabs, pane);
+  }
+
+  // -- transcript: edit a clip by its words (cut, restore, clean up)
+  const transcribed = (c) => c && st.p.assets[c.assetId]?.transcript?.length;
+  /** The clip whose words show: the selected one, else the last one shown (found by where it starts, as cuts rename pieces), else the first. */
+  function txClipId() {
+    const hit = st.sel && findClip(st.sel);
+    if (hit && hit.track !== "animation" && transcribed(hit.clip)) return hit.clip.id;
+    const media = [...st.p.tracks.video, ...st.p.tracks.audio];
+    const last = st.tx && (media.find((c) => c.id === st.tx.clipId) ?? media.find((c) => c.assetId === st.tx.assetId && c.startFrame === st.tx.startFrame));
+    return (last ?? media.find(transcribed))?.id ?? null;
+  }
+  function transcriptPane() {
+    const id = txClipId();
+    if (!id) return [el("p", { class: "muted" }, "Select a video or voice clip that has words. Uploads are transcribed on this computer when a speech model is installed; otherwise import a transcript from the Media tab.")];
+    const box = el("div", { class: "tx" }, el("p", { class: "faint" }, "Loading words…"));
+    const scroll = left.scrollTop;
+    api("GET", `/projects/${pid}/clips/${id}/transcript`).then((t) => { drawTranscript(box, t); left.scrollTop = scroll; })
+      .catch((e) => box.replaceChildren(el("p", { class: "muted" }, e.message)));
+    return [box];
+  }
+  let txCleanup = null;
+  function drawTranscript(box, t) {
+    st.tx = { clipId: t.clipId, assetId: t.assetId, startFrame: findClip(t.clipId)?.clip.startFrame };
+    const W = t.words;
+    let sel = null, anchor = -1, dragging = false;
+    // 10k+ words: plain spans and listeners on the box only, no handler per word
+    const words = el("div", { class: "tx-words", tabindex: 0, "aria-label": "Transcript. Click a word to jump to it, drag or shift-click to select words, Delete to cut them." });
+    const frag = document.createDocumentFragment();
+    W.forEach((w, k) => {
+      const s = document.createElement("span");
+      s.textContent = w.text;
+      s.dataset.k = k;
+      s.className = `w${w.cut ? " cut" : ""}${w.filler ? " filler" : w.maybeFiller ? " maybe" : ""}`;
+      frag.append(s, " ");
+    });
+    words.append(frag);
+    const spans = words.querySelectorAll(".w");
+    const selInfo = el("span", { class: "faint" });
+    const paint = (next) => {
+      if (sel) for (let k = sel[0]; k <= sel[1]; k++) spans[k].classList.remove("sel");
+      sel = next;
+      if (sel) for (let k = sel[0]; k <= sel[1]; k++) spans[k].classList.add("sel");
+      const n = sel ? sel[1] - sel[0] + 1 : 0;
+      selInfo.textContent = n ? `${n} word${n === 1 ? "" : "s"} selected` : "Drag across words to select";
+      cutBtn.disabled = restoreBtn.disabled = !n;
+    };
+    const kOf = (e) => e.target.dataset?.k === undefined ? -1 : Number(e.target.dataset.k);
+    words.addEventListener("pointerdown", (e) => {
+      const k = kOf(e);
+      if (k < 0) return;
+      words.focus();
+      if (e.shiftKey && anchor >= 0) return paint([Math.min(anchor, k), Math.max(anchor, k)]);
+      anchor = k; dragging = true; paint([k, k]);
+    });
+    words.addEventListener("pointerover", (e) => { const k = kOf(e); if (dragging && k >= 0) paint([Math.min(anchor, k), Math.max(anchor, k)]); });
+    const up = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      if (sel && sel[0] === sel[1] && kOf(e) === sel[0]) seek(W[sel[0]].frame); // a click, not a drag: jump there
+    };
+    txCleanup?.();
+    addEventListener("pointerup", up);
+    txCleanup = () => removeEventListener("pointerup", up);
+    const range = () => [[W[sel[0]].i, W[sel[1]].i]];
+    const after = (r, verb) => { st.tx.clipId = r.clipId; toast(`${verb} ${r.words} word${r.words === 1 ? "" : "s"}${r.removedSec ? ` (${Math.abs(r.removedSec)}s)` : ""}. ⌘Z to undo.`, "ok"); };
+    const cut = () => sel && quiet(edit("POST", `/clips/${t.clipId}/cut-words`, { ranges: range() }).then((r) => after(r, "Cut")));
+    const restore = () => sel && quiet(edit("POST", `/clips/${t.clipId}/restore-words`, { ranges: range() }).then((r) => after(r, "Restored")));
+    words.addEventListener("keydown", (e) => {
+      if (e.key === "Backspace" || e.key === "Delete") {
+        e.preventDefault(); e.stopPropagation(); // not the timeline's "delete clip"
+        if (sel) (W.slice(sel[0], sel[1] + 1).every((w) => w.cut) ? restore : cut)();
+      } else if (e.key === "Escape") { e.stopPropagation(); paint(null); }
+    });
+    const cutBtn = el("button", { class: "btn sm", title: "Cut the selected words (Delete)", onclick: cut }, "Cut");
+    const restoreBtn = el("button", { class: "btn sm", title: "Bring the selected words back", onclick: restore }, "Restore");
+    const cutCount = W.filter((w) => w.cut).length;
+    box.replaceChildren(
+      el("div", { class: "tx-bar" },
+        el("div", { class: "row" },
+          el("button", { class: "btn sm primary", onclick: () => cleanupDialog(t) }, icon("spark", 14), "Clean up speech…"),
+          el("div", { class: "grow" }),
+          cutCount ? el("button", { class: "btn sm ghost", title: "Bring back every cut word and pause of this clip",
+            onclick: () => quiet(edit("POST", `/clips/${t.clipId}/restore-words`, {}).then((r) => after(r, "Restored"))) }, "Restore all") : null),
+        el("div", { class: "row" }, cutBtn, restoreBtn, selInfo),
+        el("div", { class: "faint tx-sum" }, `${W.length} words${cutCount ? ` · ${cutCount} cut` : ""} · ${fmt(Math.round(t.keptSec * t.fps), t.fps)} kept`,
+          W.some((w) => w.filler || w.maybeFiller) ? el("span", {}, " · ", el("mark", { class: "filler" }, "fillers"), " highlighted") : null)),
+      words);
+    paint(null);
+  }
+  function cleanupDialog(t) {
+    const fillers = el("input", { type: "checkbox", checked: true });
+    const aggressive = el("input", { type: "checkbox" });
+    const retakes = el("input", { type: "checkbox", checked: true });
+    const pauses = el("input", { type: "checkbox", checked: true });
+    const maxPause = el("input", { type: "number", min: 0.1, max: 5, step: 0.1, value: 0.5 });
+    modal("Clean up speech", el("div", {},
+      el("p", { class: "muted", style: { marginTop: 0 } }, "Cuts what nobody needs to hear. Cut words stay in the transcript, struck through, so you can bring any of them back."),
+      el("label", { class: "check" }, fillers, "Filler words: um, uh, er, ah, hmm"),
+      el("label", { class: "check" }, aggressive, "Also “you know”, “I mean” and “like” when they’re just filler"),
+      el("label", { class: "check" }, retakes, "False starts: when you said it twice, keep the last take"),
+      el("label", { class: "check" }, pauses, "Shorten long pauses"),
+      field("Longest pause to keep (seconds)", maxPause)), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = "Cleaning up…";
+        const r = await edit("POST", `/clips/${t.clipId}/cleanup`, { fillers: fillers.checked, aggressive: aggressive.checked, retakes: retakes.checked,
+          ...(pauses.checked ? { maxPauseSec: Number(maxPause.value) } : {}) }).catch(() => null);
+        $("#modal").close();
+        if (!r) return;
+        st.tx.clipId = r.clipId;
+        const what = [r.fillers && `${r.fillers} filler${r.fillers === 1 ? "" : "s"}`, r.retakes && `${r.retakes} false start${r.retakes === 1 ? "" : "s"}`, r.pauses && `${r.pauses} long pause${r.pauses === 1 ? "" : "s"}`].filter(Boolean);
+        toast(what.length ? `Cleaned up ${what.join(", ")}: ${r.removedSec}s shorter. ⌘Z to undo.` : "Nothing to clean up: it already sounds tight.", "ok");
+      } }, "Clean up"),
+    ]);
   }
 
   function mediaPane() {
@@ -1443,7 +1563,7 @@ async function editorView(pid) {
     if (j.kind === "export" && j.state === "done" && !$("#modal").open) toast("Export ready", "ok");
   });
 
-  teardown = () => { ai.dispose(); es.close(); cancelAnimationFrame(raf); removeEventListener("keydown", onKey); };
+  teardown = () => { txCleanup?.(); ai.dispose(); es.close(); cancelAnimationFrame(raf); removeEventListener("keydown", onKey); };
 
   try { await reload(); }
   catch (e) { teardown(); shell("", el("div", { class: "empty-state" }, el("h1", {}, "Project not found"), el("p", { class: "muted" }, "It may have been deleted, or it belongs to another account."), el("a", { class: "btn primary", href: "#/" }, "Back to projects"))); return; }
