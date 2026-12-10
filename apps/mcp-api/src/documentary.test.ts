@@ -33,6 +33,9 @@ test("beats: long lines split near a comma, short ones join a neighbour, all 1.8
   assert.equal(b.map((x) => x.text).join(" "), units.map((u) => u.text).join(" "), "no words lost or repeated");
   assert.ok(b.some((x) => /,$/.test(x.text)), "a cut lands after a comma");
   assert.deepEqual([b[0].start, b.at(-1)!.end], [0, 11.6]);
+  // a short sentence joins its shorter neighbour, not a long one, so no beat runs to 9 seconds
+  const ends = doc.splitBeats([{ text: "Pay on time, keep balances low.", start: 0, end: 4.4 }, { text: "That is most of it.", start: 4.7, end: 6 }, { text: "No advice.", start: 6.3, end: 7.5 }]);
+  assert.deepEqual(ends.map((x) => x.text), ["Pay on time, keep balances low.", "That is most of it. No advice."]);
   // word timings place the cut where the word is actually spoken
   const words = units[1].text.split(" ").map((t, i) => ({ text: t, start: 1.1 + i * 0.3, end: 1.35 + i * 0.3 }));
   const w = doc.splitBeats([units[1]], words);
@@ -59,7 +62,7 @@ test("scene picking: numbers, shares, years, places, sourced figures and picture
   const rec = pick("According to the Federal Reserve, 46 percent of adults carried a balance in 2023 and 12 percent missed a payment.");
   assert.equal(rec.scene, "record"); assert.equal(rec.props.title, "Federal Reserve"); assert.ok((rec.props.rows as any[]).length >= 2);
   const e = pick("Most lenders look at it before they say yes.");
-  assert.equal(e.scene, "evidence"); assert.equal(e.imageQuery, "lenders look"); assert.equal(e.props.heading, "Most lenders look at it before they say yes");
+  assert.equal(e.scene, "evidence"); assert.equal(e.imageQuery, "bank lobby customers"); assert.equal(e.props.heading, "Most lenders look at it before they say yes");
   assert.equal(pick("It is $500.", "counter").scene, "evidence", "never two counters in a row");
   assert.equal(doc.headline("Numbers this big stop meaning anything, so in the next eight minutes we will take this one apart.").length <= 49, true);
 });
@@ -128,7 +131,7 @@ test("make_documentary builds a checked, credited film from a 3-sentence script 
   }
   const p = await ops.getProject("credit-test");
   const ev = p.tracks.animation.find((c) => c.cartridgeId === "doc-evidence")!;
-  assert.match(String(ev.props!.assetId), /^img-lender-desk-1950-/, "the first free picture");
+  assert.match(String(ev.props!.assetId), /^img-bank-lobby-/, "the free picture whose title matches the search");
   assert.equal(ev.props!.tag, "PHOTO · WIKIMEDIA COMMONS");
   assert.ok(!asked.includes("https://upload.wikimedia.org/a/2.jpg"), "the NC picture is never downloaded");
   const roles = p.tracks.audio.map((c) => c.role).sort();
@@ -139,7 +142,7 @@ test("make_documentary builds a checked, credited film from a 3-sentence script 
   assert.ok(r.selfCheck.every((s) => s.ok), JSON.stringify(r.selfCheck));
   assert.ok(existsSync(r.stills));
   const credits = readFileSync(r.credits, "utf8");
-  assert.match(credits, /"Lender desk 1950" by Unknown, Public domain, via Wikimedia Commons/);
+  assert.match(credits, /"Bank lobby" by A\. Person, CC BY-SA 4\.0, via Wikimedia Commons/);
   assert.match(credits, /Kevin MacLeod \(incompetech\.com\)\. Licensed under Creative Commons: By Attribution 4\.0/);
   assert.match(credits, /Narration: Kokoro text-to-speech, voice am_michael/);
   assert.ok(r.durationSec > 8 && r.durationSec < 20, `${r.durationSec}s`);

@@ -250,14 +250,14 @@ const docNews = {
 #${s}-strap p { font-size: ${px(30)}; font-weight: 600; color: #6e5a1e; margin-top: ${px(4)}; }
 #${s}-src { font-family: ${mono}; font-size: ${px(28)}; letter-spacing: 0.08em; color: ${gold}; opacity: 0; padding-bottom: ${px(6)}; }
 #${s}-band { position: absolute; top: 0; bottom: 0; width: ${px(84)}; left: 0; background: ${acc}; box-shadow: ${px(30)} 0 0 #121417, ${px(44)} 0 0 ${gold}; }`,
-      body: `<div id="${s}-bg"></div><p id="${s}-plate"><span>${esc(p.bug)}</span></p><div id="${s}-brd">${card(p.a, "a")}${card(p.b, "b")}</div><p id="${s}-bd"><span>${esc(p.delta)}</span></p>
+      body: `<div id="${s}-bg"></div><p id="${s}-plate"><span>${esc(p.bug)}</span></p><div id="${s}-brd">${card(p.a, "a")}${card(p.b, "b")}</div>${p.delta ? `<p id="${s}-bd"><span>${esc(p.delta)}</span></p>` : ""}
 <div id="${s}-low"><div id="${s}-row"><p id="${s}-tabw">${esc(p.tab)}</p><p id="${s}-src">${esc(p.source)}</p></div><div id="${s}-strap"><h2>${esc(p.headline)}</h2>${p.sub ? `<p>${esc(p.sub)}</p>` : ""}</div></div><div id="${s}-band"></div>`,
       script: [
         `tl.fromTo("#${s}-band", { x: ${-Math.round(140 * k.u)} }, { x: ${ctx.width + Math.round(140 * k.u)}, duration: 0.34, ease: "power2.inOut" }, 0);`,
         `tl.fromTo("#${s}-a", { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4, ease: "back.out(1.6)" }, 0.2);`,
         `tl.fromTo("#${s}-b", { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4, ease: "back.out(1.6)" }, ${k.t(0.5)});`,
         `{ const o = { v: ${p.a.value} }, el = document.getElementById("${s}-bv"); tl.to(o, { v: ${p.b.value}, duration: ${r2(Math.min(1.4, d * 0.5))}, ease: "power2.out", onUpdate: function () { el.innerHTML = ${JSON.stringify(esc(p.b.prefix))} + o.v.toLocaleString("en-US", { minimumFractionDigits: ${p.decimals}, maximumFractionDigits: ${p.decimals} }) + "<i>${esc(p.b.unit)}</i>"; } }, ${k.t(0.9)}); }`,
-        `tl.fromTo("#${s}-bd", { opacity: 0, scale: 1.9 }, { opacity: 1, scale: 1, duration: 0.16, ease: "power3.in" }, ${r2(Math.min(p.deltaAt, d - 0.6))});`,
+        p.delta ? `tl.fromTo("#${s}-bd", { opacity: 0, scale: 1.9 }, { opacity: 1, scale: 1, duration: 0.16, ease: "power3.in" }, ${r2(Math.min(p.deltaAt, d - 0.6))});` : "",
         `tl.fromTo("#${s}-strap", { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.3, ease: "power2.out" }, 0.3);`,
         `tl.fromTo("#${s}-brd", { scale: 1 }, { scale: 1.045, duration: ${d}, ease: "none" }, 0);`,
         `tl.fromTo("#${s}-tabw", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 0.2);`,

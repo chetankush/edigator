@@ -79,7 +79,7 @@ export const PLACES: Record<string, { name: string; lat: number; lon: number }> 
   "los angeles": { name: "Los Angeles", lat: 34.0522, lon: -118.2437 }, "chicago": { name: "Chicago", lat: 41.8781, lon: -87.6298 },
   "detroit": { name: "Detroit", lat: 42.3314, lon: -83.0458 }, "las vegas": { name: "Las Vegas", lat: 36.1699, lon: -115.1398 },
   "san francisco": { name: "San Francisco", lat: 37.7749, lon: -122.4194 }, "minneapolis": { name: "Minneapolis", lat: 44.9778, lon: -93.265 },
-  "omaha": { name: "Omaha", lat: 41.2565, lon: -95.9345 }, "houston": { name: "Houston", lat: 29.7604, lon: -95.3698 },
+  "omaha": { name: "Omaha", lat: 41.2565, lon: -95.9345 }, "atlanta": { name: "Atlanta", lat: 33.749, lon: -84.388 }, "houston": { name: "Houston", lat: 29.7604, lon: -95.3698 },
 };
 export function placeIn(text: string) {
   const t = text.toLowerCase();
@@ -94,6 +94,29 @@ export function searchWords(text: string, n = 4): string {
   const proper = words.filter((w, i) => /^[A-Z]/.test(w) && i > 0);
   const rest = words.filter((w) => !proper.includes(w)).sort((a, b) => b.length - a.length);
   return [...new Set([...proper, ...rest])].slice(0, n).join(" ");
+}
+
+/**
+ * Archive searches that reliably find period photographs for money topics. Words from a sentence ("score", "number")
+ * mostly find sports and signs, so a beat that mentions one of these ideas searches for its picture instead.
+ */
+export const CONCEPTS: [RegExp, string][] = [
+  [/\b(mortgage|home ?loan|house|homes|housing)\b/i, "house construction 1940s photograph"],
+  [/\b(lend|lender|lenders|loan|loans|borrow|borrowing)\b/i, "bank lobby customers"],
+  [/\bcredit ?cards?\b/i, "credit card"],
+  [/\b(bureau|bureaus|file|files|records?|information)\b/i, "accounting office 1950s"],
+  [/\b(scor\w*|algorithm|formula|model|computer)\b/i, "IBM punched card machine operator"],
+  [/\b(bank|banks|banking|deposit|savings)\b/i, "bank interior tellers 1920s"],
+  [/\b(debt|deficit|treasury|government)\b/i, "United States Treasury Building"],
+  [/\b(stock|stocks|market|shares|investor|wall street)\b/i, "New York Stock Exchange trading floor"],
+  [/\b(pay|paid|payment|payments|bills?|on time)\b/i, "bookkeeping ledger"],
+  [/\b(balance|balances|owe|owed|spend|spending)\b/i, "department store shoppers 1950s"],
+  [/\b(dollar|dollars|cash|money|currency)\b/i, "Bureau of Engraving and Printing currency"],
+  [/\b(income|wage|wages|salary|job|jobs|work)\b/i, "factory workers 1940s"],
+  [/\b(old|age|history|years?|time|grow)\b/i, "old clock"],
+];
+export function pictureQuery(text: string, topic = ""): string {
+  return (CONCEPTS.find(([re]) => re.test(text))?.[1] ?? CONCEPTS.find(([re]) => re.test(topic))?.[1]) || searchWords(text) || topic;
 }
 
 /** The line that goes on screen: the beat itself when short, else its strongest clause, at most about seven words. */
@@ -113,7 +136,7 @@ export function shareLabel(text: string, fallback = "This share"): string {
   const at = text.search(/\d+(?:\.\d+)?\s?(?:%|percent)|\b(?:one|two|three|\d+) (?:[a-z]+ )?(?:in|out of) /i);
   const words = text.slice(0, Math.max(0, at)).replace(SAYS, "").replace(/[^\w' -]/g, " ").trim().split(/\s+/).filter(Boolean);
   while (words.length && /^(about|around|nearly|almost|roughly|over|under|just|only|counts?|makes?|accounts?|is|are|was|were|for|of|up|holds?|owns?|takes?|gets?|pays?|goes|went|comes?|to|the|a|an|and|but|so)$/i.test(words.at(-1)!)) words.pop();
-  const s = words.slice(-5).join(" ");
+  const s = words.slice(-6).join(" ");
   return s.split(" ").length >= 2 ? s.replace(/^./, (c) => c.toUpperCase()) : fallback;
 }
 
@@ -138,7 +161,7 @@ const money = (v: number) => { const c = cardValue(v); return `$${c.value.toLoca
 // ---- beats ----------------------------------------------------------------------------------------------
 
 export interface Unit { text: string; start: number; end: number }
-export interface Beat { text: string; start: number; end: number; plan?: PlannedBeat }
+export interface Beat { text: string; start: number; end: number; sentence?: string; part?: number }
 export interface Word { text: string; start: number; end: number }
 
 /** Sentences of the narration, each spoken as its own line so its timing is exact. */
@@ -150,12 +173,12 @@ const paragraphs = (script: string) => ops.narrationOf(script).map((para) => par
  * an even share of their time; a short unit joins its neighbour. Word timings, when there are any, place the cuts.
  */
 export function splitBeats(units: Unit[], words: Word[] = [], o: { min?: number; max?: number } = {}): Beat[] {
-  const min = o.min ?? 1.8, max = o.max ?? 4.2;
+  const min = o.min ?? 1.8, max = o.max ?? 4.5;
   const out: Beat[] = [];
   for (const u of units) {
     const dur = u.end - u.start;
-    const n = dur > max ? Math.ceil(dur / 3.4) : 1;
-    if (n === 1) { out.push({ ...u }); continue; }
+    const n = dur > max ? Math.max(2, Math.round(dur / 3.3)) : 1;
+    if (n === 1) { out.push({ ...u, sentence: u.text, part: 0 }); continue; }
     const toks = u.text.split(/\s+/);
     const inside = words.filter((w) => w.start >= u.start - 0.05 && w.end <= u.end + 0.05);
     let from = 0, t0 = u.start;
@@ -168,15 +191,18 @@ export function splitBeats(units: Unit[], words: Word[] = [], o: { min?: number;
       }
       const t1 = i === n ? u.end : inside.length ? inside[Math.min(inside.length - 1, Math.round((inside.length * to) / toks.length))].start
         : u.start + dur * (toks.slice(0, to).join(" ").length / u.text.length);
-      out.push({ text: toks.slice(from, to).join(" "), start: t0, end: t1 });
+      out.push({ text: toks.slice(from, to).join(" "), start: t0, end: t1, sentence: u.text, part: i - 1 });
       from = to; t0 = t1;
     }
   }
   // a beat shorter than min joins the one before it (or the next one, for the first)
   for (let i = 0; i < out.length; i++) {
     if (out.length < 2 || out[i].end - out[i].start >= min) continue;
-    const j = i === 0 ? 1 : i - 1, [a, b] = j < i ? [out[j], out[i]] : [out[i], out[j]];
-    out.splice(Math.min(i, j), 2, { text: `${a.text} ${b.text}`, start: a.start, end: b.end });
+    // prefer a piece of the same sentence, so a beat rarely runs across a full stop
+    const same = (k: number) => out[k] && out[k].sentence === out[i].sentence;
+    const len = (k: number) => (out[k] ? out[k].end - out[k].start : Infinity); // otherwise the shorter neighbour, so merges stay near 4 s
+    const j = i > 0 && same(i - 1) ? i - 1 : same(i + 1) ? i + 1 : len(i - 1) <= len(i + 1) ? i - 1 : i + 1, [a, b] = j < i ? [out[j], out[i]] : [out[i], out[j]];
+    out.splice(Math.min(i, j), 2, { text: `${a.text} ${b.text}`, start: a.start, end: b.end, sentence: a.sentence === b.sentence ? a.sentence : `${a.sentence} ${b.sentence}`, part: a.part });
     i = Math.max(-1, Math.min(i, j) - 1);
   }
   return out;
@@ -193,9 +219,9 @@ export interface PlannedBeat {
 /** An archive picture with the beat's headline: layouts and sides take turns so consecutive pictures differ. */
 export function photoPlan(text: string, look: Look, index: number, topic?: string, why = "an archive picture"): PlannedBeat {
   const layout = look.photos[index % look.photos.length], years = yearsIn(text), src = sourceIn(text);
-  return { scene: "evidence", why, imageQuery: searchWords(text) || topic, props: {
+  return { scene: "evidence", why, imageQuery: pictureQuery(text, topic), props: {
     heading: headline(text, layout === "panel" ? 40 : 48), stamp: years[0] ? String(years[0]) : src ? cut(src.toUpperCase(), 40) : "", sub: "",
-    layout, side: index % 4 < 2 ? "right" : "left", mark: look.ring, markX: 0.5, markY: 0.5, markR: 0.13, pan: index % 2 ? -0.4 : 0.4 } };
+    layout, side: index % 4 < 2 ? "right" : "left", mark: look.ring && !!(years[0] || src), markX: 0.5, markY: 0.5, markR: 0.13, pan: index % 2 ? -0.4 : 0.4 } };
 }
 
 /** A dive from orbit onto a place, with the beat's figure (or the place's name) as the reading. */
@@ -225,11 +251,11 @@ export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?:
       decimals: cx.decimals, delta: cut(`${d >= 0 ? "+" : "−"} $${cd.value}${cd.unit}`, 20), source: src ? cut(`SOURCE: ${src.toUpperCase()}`, 46) : "", bug: cut((ctx.channel ?? "").toUpperCase(), 20) } };
     return { scene: "counter", why: "a before-and-after amount", props: { from: x.value, to: y.value, prefix: "$", label: cut((src ?? labelOf(text, ctx.topic)).toUpperCase(), 80), rate: cut(`${d >= 0 ? "+" : "−"} ${money(Math.abs(d))}`, 60), note: "" } };
   }
-  const range = text.match(/\bfrom (\d[\d,]*) to (\d[\d,]*)\b/i);
-  if (range && !m.length) {
-    const a = Number(range[1].replace(/,/g, "")), b = Number(range[2].replace(/,/g, ""));
+  const range = text.match(/\b(from )?(\d[\d,]*) to (\d[\d,]*)\b/i);
+  if (range && !m.length && !yearsIn(`${range[2]} ${range[3]}`).length) {
+    const a = Number(range[2].replace(/,/g, "")), b = Number(range[3].replace(/,/g, "")), full = !!range[1];
     return { scene: "news", why: "a range of values", props: { tab: cut((ctx.topic ?? "THE RANGE").toUpperCase(), 24), headline: cut(text.replace(/[.!?]+$/, ""), 80), sub: "",
-      a: { label: "LOWEST", value: a, prefix: "", unit: "" }, b: { label: "HIGHEST", value: b, prefix: "", unit: "" }, decimals: 0, delta: cut(`${(b - a).toLocaleString("en-US")} POINTS`, 20), source: src ? cut(`SOURCE: ${src.toUpperCase()}`, 46) : "", bug: cut((ctx.channel ?? "").toUpperCase(), 20) } };
+      a: { label: full ? "LOWEST" : "FROM", value: a, prefix: "", unit: "" }, b: { label: full ? "HIGHEST" : "TO", value: b, prefix: "", unit: "" }, decimals: 0, delta: full ? cut(`${(b - a).toLocaleString("en-US")} POINTS`, 20) : "", source: src ? cut(`SOURCE: ${src.toUpperCase()}`, 46) : "", bug: cut((ctx.channel ?? "").toUpperCase(), 20) } };
   }
   if (src && nums.length + m.length >= 2 && ctx.prev !== "record") {
     const vals = [...m.map((x) => ({ v: x.text, at: text.indexOf(x.text) })), ...nums.map((n) => ({ v: n.toLocaleString("en-US"), at: text.search(new RegExp(`\\b${n.toLocaleString("en-US").replace(/[.,]/g, "\\$&")}\\b`)) }))].sort((a, b) => a.at - b.at).slice(0, 4);
@@ -330,7 +356,26 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
   const plans: PlannedBeat[] = [];
   beats.forEach((b, i) => {
     const mine = a.beats?.[i];
-    const auto = pickScene(b.text, { look, prev: plans[i - 1]?.scene, topic: a.title, channel: a.channel, index: i });
+    const later = !mine && (b.part ?? 0) > 0;
+    const auto = pickScene(later ? b.text : b.sentence ?? b.text, { look, prev: plans[i - 1]?.scene, topic: a.title, channel: a.channel, index: i });
+    if (later && (auto.scene === "evidence" || auto.scene === plans[i - 1]?.scene)) {
+      // the rest of a long sentence: a picture on its own, so the words on screen aren't a broken half-sentence
+      const pic = photoPlan(b.sentence ?? b.text, look, i, a.title, "the rest of a long sentence");
+      Object.assign(pic.props, { heading: "", stamp: "", layout: "full", mark: false });
+      plans.push(pic); return;
+    }
+    const prev = plans[i - 1];
+    if (!mine && auto.scene === "bars" && prev?.scene === "bars") {
+      // shares in a row build one bar: each new share joins the parts already shown
+      const shown = (prev.props.parts as { label: string; value: string; pct: number }[]).filter((x) => x.label !== "Everything else");
+      const mineParts = (auto.props.parts as { label: string; value: string; pct: number }[]).slice(0, 1).flatMap((x) =>
+        /\beach\b/i.test(b.text) && / and /.test(x.label) ? x.label.split(/ and | & /).map((l) => ({ ...x, label: cut(l.replace(/^(your|the) /i, "").replace(/^./, (c) => c.toUpperCase()), 40) })) : [x]);
+      const parts = [...shown, ...mineParts], used = parts.reduce((s, x) => s + x.pct, 0);
+      if (used <= 100.5 && parts.length <= 5 - (used < 99.5 ? 1 : 0)) {
+        auto.props.parts = used < 99.5 ? [...parts, { label: "Everything else", value: `${Math.round((100 - used) * 10) / 10}%`, pct: 100 - used }] : parts;
+        auto.why = "a share that adds to the bar before it";
+      }
+    }
     if (!mine) { plans.push(auto); return; }
     // what the plan asks for: a scene, a ready-made cartridge, a place (a satellite dive) or a picture
     const sceneOfCart = (Object.keys(CARTRIDGE) as Scene[]).find((k) => CARTRIDGE[k] === mine.cartridgeId);
@@ -351,17 +396,22 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
   // 3. pictures, plates and music
   step("assets", "finding free pictures");
   const used = new Set<string>(), queryCache = new Map<string, find.Found[]>(), plateCache = new Map<string, { assetId: string; source: string }[]>();
-  const pictures: string[] = []; // every picture asset in the film, to fall back on
+  const pictures: { assetId: string; tag: string }[] = []; // every picture in the film with its source tag, to fall back on
   const findPicture = async (query: string | undefined, skip = 0): Promise<{ assetId: string; tag: string } | null> => {
-    for (const q of [query, a.title].filter(Boolean) as string[]) {
+    for (const q of [...new Set([query, pictureQuery(a.title, ""), a.title].filter(Boolean))] as string[]) {
       if (!queryCache.has(q)) queryCache.set(q, await find.findImages(q, { limit: 10 }).then((r) => { if (r.skipped.length) notes.push(...r.skipped.map((s) => `image search: ${s}`)); return r.results; }).catch((e) => { notes.push(`image search failed: ${e.message}`); return []; }));
-      const ok = queryCache.get(q)!.filter((f) => !used.has(f.url) && (f.width ?? 2000) >= 1000 && (f.height ?? 1000) >= 500 && !/\.png/i.test(f.url));
+      // pictures whose title shares a word with the search come first: the rest only matched somewhere in a long description
+      const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !/^\d+s?$/.test(w));
+      const hits = (f: find.Found) => words.filter((w) => f.title.toLowerCase().includes(w)).length;
+      const fits = (f: find.Found) => ((f.width ?? 16) > (f.height ?? 9)) === W > H ? 1 : 0; // a picture the frame's shape crops less
+      const ok = queryCache.get(q)!.filter((f) => !used.has(f.url) && Math.max(f.width ?? 2000, f.height ?? 2000) >= 1000 && !/\.png/i.test(f.url) && hits(f) > 0)
+        .sort((x, y) => hits(y) + fits(y) - hits(x) - fits(x));
       for (const f of ok.slice(skip)) {
         used.add(f.url);
         try {
           const r = await find.addFoundImage(projectId, f, by);
-          pictures.push(r.assetId);
-          return { assetId: r.assetId, tag: cut(`PHOTO · ${{ wikimedia: "WIKIMEDIA COMMONS", loc: "LIBRARY OF CONGRESS", nasa: "NASA" }[f.source]}`, 48) };
+          pictures.push({ assetId: r.assetId, tag: cut(`PHOTO · ${{ wikimedia: "WIKIMEDIA COMMONS", loc: "LIBRARY OF CONGRESS", nasa: "NASA" }[f.source]}`, 48) });
+          return pictures[pictures.length - 1];
         } catch (e) { notes.push(`skipped a picture: ${e instanceof Error ? e.message : e}`); }
       }
     }
@@ -394,7 +444,7 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
   }
   // a picture scene with no picture borrows one already in the film, or becomes a title card
   for (const [i, pl] of plans.entries()) if (pl.scene === "evidence" && !pl.props.assetId) {
-    if (pictures.length) pl.props.assetId = pictures[i % pictures.length];
+    if (pictures.length) Object.assign(pl.props, pictures[i % pictures.length]);
     else Object.assign(pl, { scene: "title", props: { title: headline(beats[i].text, 60), subtitle: "" }, why: "no picture found: a title card" });
   }
   let music: DocReport["music"];

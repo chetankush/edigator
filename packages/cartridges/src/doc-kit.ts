@@ -176,7 +176,7 @@ const docBars = {
     const shades = [gold, `color-mix(in srgb, ${ink} 70%, transparent)`, `color-mix(in srgb, ${gold} 50%, ${bg})`, `color-mix(in srgb, ${ink} 40%, ${bg})`, dim];
     const segs = p.parts.map((x: any, i: number) => `<div class="${s}-seg" id="${s}-s${i}" style="width:${r2((x.pct / total) * 100)}%;background:${shades[i]}"></div>`).join("");
     const legend = p.parts.map((x: any, i: number) => `<div class="${s}-leg" id="${s}-l${i}"><i style="background:${shades[i]}"></i><div><b>${esc(x.value)}</b><span>${esc(x.label)} (${Math.round((x.pct / total) * 100)}%)</span></div></div>`).join("");
-    const step = r2(Math.min(0.5, k.d * 0.1));
+    const step = r2(Math.min(0.5, k.d * 0.1)), lstep = r2(Math.min(step * 2, Math.max(0.1, (k.d - 1.6) / p.parts.length))); // every label shows before the cut
     return k.build({
       css: `#${s}-title { position: absolute; left: 8%; right: 8%; top: ${k.tall ? 24 : 22}%; text-align: center; font-size: ${px(54)}; font-weight: 700; }
 #${s}-bar { position: absolute; left: 8%; right: 8%; top: ${k.tall ? 36 : 36}%; height: ${px(k.tall ? 120 : 150)}; display: flex; border-radius: ${px(10)}; overflow: hidden; background: rgba(255,255,255,0.06); }
@@ -187,7 +187,7 @@ const docBars = {
       body: `${p.title ? `<p id="${s}-title">${esc(p.title)}</p>` : ""}<div id="${s}-bar">${segs}</div><div id="${s}-legend">${legend}</div>`,
       script: [
         ...p.parts.map((x: any, i: number) => `tl.fromTo("#${s}-s${i}", { width: "0%" }, { width: "${r2((x.pct / total) * 100)}%", duration: 0.9, ease: "power3.out" }, ${r2(0.3 + i * step)});`),
-        ...p.parts.map((_: unknown, i: number) => `tl.fromTo("#${s}-l${i}", { opacity: 0 }, { opacity: 1, duration: 0.5 }, ${r2(0.9 + i * step * 2)});`),
+        ...p.parts.map((_: unknown, i: number) => `tl.fromTo("#${s}-l${i}", { opacity: 0 }, { opacity: 1, duration: 0.5 }, ${r2(0.9 + i * lstep)});`),
         p.title ? `tl.fromTo("#${s}-title", { opacity: 0 }, { opacity: 1, duration: 0.5 }, 0);` : "",
       ].filter(Boolean),
     });
