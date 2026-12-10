@@ -72,7 +72,7 @@ export function captionsScene(track: CaptionTrack, cfg: { fps: number; width: nu
   const [left, right] = tall ? [0.09, 0.15] : [0.1, 0.1];
   const pad = Math.round((st.box || st.activeBox ? 22 : 8) * u);
   const room = (width * (1 - left - right) - 2 * pad) / st.pop;
-  const perChar = st.upper ? 0.66 : 0.56; // average glyph width of a heavy font, in em (Montserrat 900 capitals measure about 0.61)
+  const perChar = st.upper ? 0.72 : 0.56; // average glyph width of a heavy font, in em (Montserrat 900 capitals measure about 0.7)
   const sizeOf = (line: Word[]) => {
     const chars = line.reduce((n, w) => n + w.text.length + (track.emoji && emojiFor(w.text) ? 2 : 0), 0) + line.length * (st.activeBox ? 1.3 : st.pop > 1 ? 1.15 : 1) - 1; // spaces and word padding
     return Math.round(Math.max(36 * u, Math.min(st.size * u, room / (chars * perChar))));
