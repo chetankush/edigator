@@ -1,4 +1,5 @@
-// Website behaviour: nav, reveal on scroll, example filters (landing), billing toggle and waitlist (pricing). No dependencies.
+// Website behaviour: theme, nav, reveal on scroll, and prices/links from site-config.js. No dependencies, no trackers.
+import { SITE } from "/site-config.js";
 const $$ = (s) => [...document.querySelectorAll(s)];
 
 // Light / dark: the head script already applied the saved choice or the system setting
@@ -24,52 +25,8 @@ const io = "IntersectionObserver" in window && new IntersectionObserver((es) => 
 }, { rootMargin: "0px 0px -8% 0px" });
 for (const n of $$(".rv")) io ? io.observe(n) : n.classList.add("in");
 
-// Landing: filter the example tiles
-for (const chip of $$("[data-filter]")) {
-  chip.addEventListener("click", () => {
-    for (const c of $$("[data-filter]")) c.setAttribute("aria-pressed", String(c === chip));
-    const f = chip.dataset.filter;
-    for (const t of $$(".gallery .tile")) t.hidden = f !== "all" && t.dataset.kind !== f;
-  });
-}
-
-// Pricing: monthly / yearly
-for (const b of $$("[data-period]")) {
-  b.addEventListener("click", () => {
-    for (const x of $$("[data-period]")) x.setAttribute("aria-pressed", String(x === b));
-    for (const n of $$("[data-month]")) n.textContent = n.dataset[b.dataset.period];
-  });
-}
-
-// Pricing: waitlist dialog
-const dlg = document.getElementById("waitlist");
-if (dlg) {
-  const form = document.getElementById("wl-form"), email = document.getElementById("wl-email"), msg = document.getElementById("wl-msg"), go = document.getElementById("wl-go");
-  const names = { pro: "Pro", team: "Team", enterprise: "Enterprise" };
-  let plan = "pro";
-  for (const b of $$("[data-waitlist]")) {
-    b.addEventListener("click", () => {
-      plan = b.dataset.waitlist;
-      document.getElementById("wl-title").textContent = plan === "enterprise" ? "Talk to sales" : `Join the ${names[plan]} waitlist`;
-      document.getElementById("wl-sub").textContent = plan === "enterprise" ? "Leave your email and we'll get in touch." : "We'll email you when this plan opens.";
-      msg.textContent = ""; msg.className = "msg"; go.disabled = false; go.textContent = "Join";
-      dlg.showModal(); email.focus();
-    });
-  }
-  document.getElementById("wl-cancel").addEventListener("click", () => dlg.close());
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (!email.checkValidity()) { msg.textContent = "Enter a valid email address."; msg.className = "msg err"; return email.focus(); }
-    go.disabled = true; go.textContent = "Joining…";
-    try {
-      const r = await fetch("/api/waitlist", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: email.value, plan }) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error ?? "Something went wrong. Try again.");
-      msg.textContent = "You're on the list. Thank you!"; msg.className = "msg";
-      go.textContent = "Done";
-      setTimeout(() => dlg.close(), 1400);
-    } catch (err) {
-      msg.textContent = err.message; msg.className = "msg err"; go.disabled = false; go.textContent = "Join";
-    }
-  });
-}
+// Prices and the support address come from one config file; checkout happens in the app (it needs your account)
+for (const n of $$("[data-price]")) n.textContent = `$${SITE.priceMonthly}`;
+const note = document.getElementById("checkout-note");
+if (note && !SITE.checkoutMonthly) note.textContent = "Paid plans open soon. Start free now; your projects carry over when you upgrade.";
+if (SITE.supportEmail) for (const a of $$("[data-support]")) a.href = `mailto:${SITE.supportEmail}`;

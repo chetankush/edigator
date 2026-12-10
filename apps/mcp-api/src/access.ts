@@ -1,8 +1,10 @@
 // Who may touch which project, and plan limits on exports. One place, used by the REST API, /files and MCP.
 // `who` is the signed-in user, or null for the local owner (accounts off: full access, no limits).
-import { relative, resolve } from "node:path";
+import { readdir, stat } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import * as accounts from "./accounts.ts";
 import * as ops from "./ops.ts";
+import { exportQueue } from "./queue.ts";
 import { projectDir, removeProject } from "./store.ts";
 
 export type Who = accounts.User | null;
@@ -28,16 +30,37 @@ export async function createFor(who: Who, a: Parameters<typeof ops.createProject
   return p;
 }
 
-/** Start an export within the plan's limits; counts it once it succeeds. */
+/** Start an export within the plan's limits, through the fair queue. It counts from the moment it's queued; a failed one doesn't. */
 export function exportFor(who: Who, projectId: string, name?: string) {
   assertOwns(who, projectId);
   const finish = who ? accounts.exportAllowance(who) : undefined;
-  const started = ops.startExport(projectId, { name, finish });
+  const row = who ? accounts.recordExport(who.id, projectId) : 0;
+  const started = ops.startExport(projectId, { name, finish, slot: () => exportQueue.slot(who?.id ?? "local") });
   const done = started.done.then((job) => {
-    if (who && job.state === "done") accounts.recordExport(who.id, projectId);
+    if (who && job.state !== "done") accounts.cancelExport(row);
     return job;
   });
   return { job: started.job, done };
+}
+
+/** Bytes this user keeps on the server (every project folder: media, cache, exports). */
+export async function storageUsed(who: accounts.User) {
+  let total = 0;
+  for (const p of accounts.ownedProjects(who.id)) {
+    const files = await readdir(projectDir(p.id), { recursive: true, withFileTypes: true }).catch(() => []);
+    for (const f of files) if (f.isFile()) total += (await stat(join(f.parentPath, f.name)).catch(() => ({ size: 0 }))).size;
+  }
+  return total;
+}
+// shortcut: storage is summed from disk on each upload; cache it per user when accounts hold thousands of files.
+
+/** How many bytes an upload may have: the plan's per-file cap, and what's left of its storage. Throws 413 when full. */
+export async function uploadAllowance(who: Who): Promise<number> {
+  if (!who) return Infinity;
+  const plan = accounts.PLANS[who.plan] ?? accounts.PLANS.free;
+  const left = plan.storageMB * 1e6 - (await storageUsed(who));
+  if (left <= 0) throw Object.assign(new Error(`Your ${plan.title} storage (${plan.storageMB / 1000} GB) is full. Delete a project or upgrade.`), { status: 413 });
+  return Math.min(plan.maxUploadMB * 1e6, left);
 }
 
 /** With accounts, agents may only add files that already sit inside one of the user's own projects. */

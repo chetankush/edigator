@@ -1,0 +1,18 @@
+# Run the hosted app on this machine: docker compose up --build, then open http://localhost:8344/
+# Data (accounts database and projects) lives in the "edigator-data" volume.
+services:
+  edigator:
+    build: .
+    ports:
+      - "127.0.0.1:8344:8080"
+    environment:
+      EDIGATOR_PUBLIC_URL: http://localhost:8344 # the address people use; https://… in production
+      EDIGATOR_ALLOWED_HOSTS: localhost
+      EDIGATOR_EXPORT_CONCURRENCY: "2"
+      # EDIGATOR_WEBHOOK_SECRET: set from your payment provider (never commit it)
+      # EDIGATOR_TRUST_PROXY: "1" behind a reverse proxy
+    volumes:
+      - edigator-data:/data
+    restart: unless-stopped
+volumes:
+  edigator-data:

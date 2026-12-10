@@ -514,3 +514,14 @@ dialog::backdrop { background: rgba(5,6,10,.55); -webkit-backdrop-filter: blur(8
 .auto-stats .wide { grid-column: 1 / -1; background: var(--accent-soft); }
 .auto-stats b { font-size: 22px; font-variant-numeric: tabular-nums; }
 .auto-stats span { color: var(--muted); font-size: 12px; }
+
+/* transcript: edit by text */
+.tx-bar { position: sticky; top: 0; z-index: 1; background: var(--panel); padding: 2px 0 10px; display: grid; gap: 8px; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+.tx-sum { font-size: 12px; }
+.tx-words { font-size: 14px; line-height: 1.75; user-select: none; cursor: text; padding: 2px; border-radius: 6px; }
+.tx-words .w { border-radius: 3px; padding: 1px 0; }
+.tx-words .w:hover { background: var(--panel-2); }
+.tx-words .cut { color: var(--faint); text-decoration: line-through; opacity: .55; }
+.tx mark.filler, .tx-words .filler { background: rgba(255,107,107,.18); color: inherit; border-radius: 3px; }
+.tx-words .maybe { background: rgba(255,107,107,.08); }
+.tx-words .sel { background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent) inset; }

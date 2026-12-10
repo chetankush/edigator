@@ -10,13 +10,13 @@ import { HOME } from "./store.ts";
 const scryptAsync = promisify(scrypt) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
 
 export type PlanId = "free" | "pro" | "team" | "enterprise";
-export interface Plan { id: PlanId; title: string; exportsPerMonth: number; maxHeight: number; watermark: boolean }
-// shortcut: Team/Enterprise limits are placeholders until pricing is final; change them here.
+export interface Plan { id: PlanId; title: string; exportsPerMonth: number; maxHeight: number; watermark: boolean; maxUploadMB: number; storageMB: number }
+// shortcut: Team/Enterprise limits (and all storage sizes) are placeholders until pricing is final; change them here.
 export const PLANS: Record<PlanId, Plan> = {
-  free: { id: "free", title: "Free", exportsPerMonth: 3, maxHeight: 720, watermark: true },
-  pro: { id: "pro", title: "Pro", exportsPerMonth: 50, maxHeight: 1080, watermark: false },
-  team: { id: "team", title: "Team", exportsPerMonth: 200, maxHeight: 2160, watermark: false },
-  enterprise: { id: "enterprise", title: "Enterprise", exportsPerMonth: 100_000, maxHeight: 2160, watermark: false },
+  free: { id: "free", title: "Free", exportsPerMonth: 3, maxHeight: 720, watermark: true, maxUploadMB: 500, storageMB: 2_000 },
+  pro: { id: "pro", title: "Pro", exportsPerMonth: 50, maxHeight: 1080, watermark: false, maxUploadMB: 4_000, storageMB: 50_000 },
+  team: { id: "team", title: "Team", exportsPerMonth: 200, maxHeight: 2160, watermark: false, maxUploadMB: 4_000, storageMB: 200_000 },
+  enterprise: { id: "enterprise", title: "Enterprise", exportsPerMonth: 100_000, maxHeight: 2160, watermark: false, maxUploadMB: 10_000, storageMB: 1_000_000 },
 };
 
 export interface User { id: string; email: string; plan: PlanId; created: number }
@@ -38,9 +38,13 @@ function open(): DatabaseSync {
     CREATE TABLE IF NOT EXISTS api_keys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, last_used INTEGER);
     CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS exports (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, project_id TEXT NOT NULL, at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS waitlist (email TEXT NOT NULL, plan TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (email, plan));`);
+    CREATE TABLE IF NOT EXISTS waitlist (email TEXT NOT NULL, plan TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (email, plan));
+    CREATE TABLE IF NOT EXISTS password_resets (token TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS billing_events (id TEXT PRIMARY KEY, at INTEGER NOT NULL);`);
   return db;
 }
+/** The shared database, for modules that keep their own tables in it (OAuth). */
+export const database = () => open();
 /** For tests: drop the open handle so a new EDIGATOR_DB is used. */
 export function closeDb() { db?.close(); db = null; }
 
@@ -72,12 +76,22 @@ export async function signup(email: unknown, password: unknown): Promise<User> {
   return u;
 }
 
-// shortcut: in-memory login throttle (per email), fine for one server; move to the DB when running several.
+// shortcut: in-memory throttles (per email, per IP), fine for one server; move to the DB when running several.
 const fails = new Map<string, { n: number; until: number }>();
-export async function login(email: unknown, password: unknown): Promise<User> {
+const tooMany = () => Object.assign(new Error("Too many attempts. Try again in a few minutes."), { status: 429 });
+/** Count one attempt against key; throws 429 once more than `max` fall inside the window. */
+export function throttle(key: string, max: number, windowMs = 10 * 60_000) {
+  const f = fails.get(key), now = Date.now();
+  const live = f && f.until > now;
+  const n = (live ? f.n : 0) + 1;
+  fails.set(key, { n, until: live ? f.until : now + windowMs });
+  if (n > max) throw tooMany();
+}
+export async function login(email: unknown, password: unknown, ip = ""): Promise<User> {
   const e = String(email ?? "").trim().toLowerCase();
   const f = fails.get(e);
-  if (f && f.n >= 5 && f.until > Date.now()) throw Object.assign(new Error("Too many attempts. Try again in a few minutes."), { status: 429 });
+  if (f && f.n >= 5 && f.until > Date.now()) throw tooMany();
+  if (ip) throttle(`ip:${ip}`, 30); // one address trying many emails
   const r: any = open().prepare("SELECT * FROM users WHERE email = ?").get(e);
   const good = r ? await checkPassword(String(password ?? ""), r.pass) : (await hashPassword("x"), false); // same work either way
   if (!good) {
@@ -107,6 +121,31 @@ export function endSession(token: string | undefined) {
   if (token) open().prepare("DELETE FROM sessions WHERE token = ?").run(hash(token));
 }
 
+// ---- password reset: a one-time link, valid 30 minutes ----
+export const RESET_MINUTES = 30;
+/** The raw token to email, or null when no account has this email (callers answer the same either way). */
+export function createPasswordReset(email: unknown): { token: string; user: User } | null {
+  const e = normEmail(email);
+  throttle(`reset:${e}`, 3, 60 * 60_000);
+  const r: any = open().prepare("SELECT * FROM users WHERE email = ?").get(e);
+  if (!r) return null;
+  const token = randomBytes(32).toString("base64url");
+  open().prepare("INSERT INTO password_resets (token, user_id, expires) VALUES (?, ?, ?)").run(hash(token), r.id, Date.now() + RESET_MINUTES * 60_000);
+  return { token, user: toUser(r) };
+}
+/** Set a new password with a reset token; every reset link and session of that user ends. */
+export async function resetPassword(token: unknown, password: unknown): Promise<User> {
+  const pw = String(password ?? "");
+  if (pw.length < 8 || pw.length > 200) throw Object.assign(new Error("Use a password of at least 8 characters."), { status: 400 });
+  const d = open();
+  const r: any = d.prepare("SELECT u.* FROM password_resets p JOIN users u ON u.id = p.user_id WHERE p.token = ? AND p.expires > ?").get(hash(String(token ?? "")), Date.now());
+  if (!r) throw Object.assign(new Error("This reset link has expired or was already used. Ask for a new one."), { status: 400 });
+  d.prepare("UPDATE users SET pass = ? WHERE id = ?").run(await hashPassword(pw), r.id);
+  d.prepare("DELETE FROM password_resets WHERE user_id = ?").run(r.id);
+  d.prepare("DELETE FROM sessions WHERE user_id = ?").run(r.id);
+  return toUser(r);
+}
+
 export function createKey(userId: string, name: unknown) {
   const label = String(name ?? "").trim().slice(0, 60) || "My agent";
   const key = `edg_${randomBytes(24).toString("base64url")}`;
@@ -132,6 +171,12 @@ export function setPlan(email: string, plan: PlanId) {
   if (!PLANS[plan]) throw new Error(`unknown plan "${plan}"`);
   return open().prepare("UPDATE users SET plan = ? WHERE email = ?").run(plan, normEmail(email)).changes > 0;
 }
+export function setPlanById(userId: string, plan: PlanId) {
+  if (!PLANS[plan]) throw new Error(`unknown plan "${plan}"`);
+  return open().prepare("UPDATE users SET plan = ? WHERE id = ?").run(plan, userId).changes > 0;
+}
+/** Billing webhooks can arrive more than once: true only the first time an event id is seen. */
+export const firstBillingEvent = (id: string) => open().prepare("INSERT OR IGNORE INTO billing_events (id, at) VALUES (?, ?)").run(id, Date.now()).changes > 0;
 
 // ---- project ownership ----
 export const ownerOf = (projectId: string): string | null =>
@@ -174,9 +219,12 @@ export function exportAllowance(u: User) {
   if (exportsUsed >= plan.exportsPerMonth) throw new LimitError(`You've used all ${plan.exportsPerMonth} exports on the ${plan.title} plan this month. Upgrade for more.`);
   return { maxHeight: plan.maxHeight, watermark: plan.watermark ? "Made with Edigator" : undefined };
 }
-export function recordExport(userId: string, projectId: string) {
-  open().prepare("INSERT INTO exports (user_id, project_id, at) VALUES (?, ?, ?)").run(userId, projectId, Date.now());
+/** Count an export. Done when it is queued, so parallel requests can't overshoot the plan; returns the row for cancelExport. */
+export function recordExport(userId: string, projectId: string): number {
+  return Number(open().prepare("INSERT INTO exports (user_id, project_id, at) VALUES (?, ?, ?)").run(userId, projectId, Date.now()).lastInsertRowid);
 }
+/** A failed export doesn't count. */
+export function cancelExport(row: number) { open().prepare("DELETE FROM exports WHERE id = ?").run(row); }
 
 // ---- waitlist (public) ----
 export function joinWaitlist(email: unknown, plan: unknown) {
