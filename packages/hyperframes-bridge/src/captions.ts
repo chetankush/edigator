@@ -37,7 +37,7 @@ export const CAPTION_STYLES: Record<CaptionTrack["style"], CaptionStyle> = {
   bold: { ...BASE, title: "Bold", note: "Big capitals with a black outline, the word being said in yellow", words: 2, font: "Montserrat", weight: 900, size: 92, upper: true, color: "#ffffff", active: "#ffe14d", keyword: "#4dff88", stroke: 7, pop: 1.08, enter: "pop" },
   boxed: { ...BASE, title: "Box", note: "The word being said sits on a coloured box", words: 3, font: "Montserrat", weight: 900, size: 80, upper: true, color: "#ffffff", active: "#ffffff", keyword: "#ffe14d", stroke: 5, activeBox: "#7b4dff", pop: 1.06, enter: "pop" },
   neon: { ...BASE, title: "Neon", note: "Glowing capitals; the word being said turns green", words: 2, font: "Poppins", weight: 800, size: 88, upper: true, color: "#ffffff", active: "#3dff8f", keyword: "#5ee7ff", stroke: 4, glow: "rgba(61,255,143,0.75)", pop: 1.08, enter: "pop" },
-  clean: { ...BASE, title: "Clean", note: "Calm sentence case with a soft shadow; key words in your accent colour", words: 3, font: "Inter", size: 70, color: "#ffffff", active: "#ffffff", keyword: "var(--color-accent, #ffd400)", stroke: 2 },
+  clean: { ...BASE, title: "Clean", note: "Calm sentence case with a soft shadow; key words in your accent colour", words: 3, font: "Inter", size: 70, color: "#ffffff", active: "#ffffff", keyword: "var(--color-accent, #ffd400)", stroke: 4 },
   "one-word": { ...BASE, title: "One word", note: "One huge word at a time, popping in", words: 1, font: "Montserrat", weight: 900, size: 124, upper: true, color: "#ffffff", active: "#ffffff", keyword: "#ffe14d", stroke: 8, enter: "pop" },
 };
 

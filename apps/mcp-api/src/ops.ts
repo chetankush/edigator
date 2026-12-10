@@ -449,7 +449,7 @@ export function startShortsExport(id: string, exportOne: (projectId: string, nam
   jobs.set(job.id, job);
   const emit = () => events.emit("job", { ...job });
   void (async () => {
-    const list = (await shortsOf(id)).filter((q) => !only || only.includes(q.id));
+    const all = await shortsOf(id), list = all.filter((q) => !only || only.includes(q.id));
     if (!list.length) throw new Error("There are no clips to export yet. Make clips first.");
     const dir = join(exportsDir(id), "shorts");
     await mkdir(dir, { recursive: true });
@@ -457,7 +457,8 @@ export function startShortsExport(id: string, exportOne: (projectId: string, nam
     job.state = "running";
     for (const [i, q] of list.entries()) {
       const s = q.config.short!;
-      const name = `${String(i + 1).padStart(2, "0")}-${s.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || q.id}`;
+      const slug = s.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+      const name = `${String(all.indexOf(q) + 1).padStart(2, "0")}-${(slug.length <= 60 ? slug : slug.slice(0, slug.lastIndexOf("-", 60))) || q.id}`; // cut on a word
       job.progress = { stage: "picture", done: i, total: list.length, message: s.title }; emit();
       const one = exportOne(q.id, name);
       const follow = (e: Job) => { if (e.id === one.job.id && e.progress?.total) { job.progress = { stage: "picture", done: i + (e.progress.stage === "done" ? 1 : 0.9 * (e.progress.done / e.progress.total)), total: list.length, message: s.title }; emit(); } };

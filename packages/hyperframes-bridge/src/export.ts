@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { type ProjectManifest, projectEndFrame } from "@editor/schema";
 import { mixSoundtrack, mux, resolveSfxHooks, type ElevenLabsOpts } from "@editor/sound-engine";
 import { render, shotHtml, stylePackOf, writeProject } from "./index.ts";
+import { captionsScene } from "./captions.ts";
 
 const run = promisify(execFile);
 
@@ -61,10 +62,12 @@ export async function chunkHash(p: ProjectManifest, a: number, b: number, engine
   }));
   const fps = p.config.fps;
   const cap = p.tracks.captions;
-  const words = cap.enabled ? cap.words.filter((w) => w.endFrame > a - 2 * fps && w.startFrame < b + fps).map((w) => [w.text, rel(w.startFrame), rel(w.endFrame)]) : [];
+  // the captions scene itself for the words near this chunk, so a change to how captions are drawn re-renders them too
+  const near = cap.words.filter((w) => w.endFrame > a - 2 * fps && w.startFrame < b + fps).map((w) => ({ ...w, startFrame: rel(w.startFrame), endFrame: rel(w.endFrame) }));
+  const captions = cap.enabled && near.length ? captionsScene({ ...cap, words: near }, { ...p.config, seam: p.tracks.video.some((c) => c.crop?.split) }) : null;
   return createHash("sha256").update(JSON.stringify([
     engineVersion, p.config.fps, p.config.width, p.config.height, stylePackOf(p)?.tokens ?? null,
-    b - a, video, shots, cap.enabled ? [cap.style, cap.wordsPerLine, cap.emoji, "captions-v2"] : null, words,
+    b - a, video, shots, captions,
   ])).digest("hex");
 }
 
