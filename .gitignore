@@ -2,3 +2,5 @@ node_modules/
 projects/
 *.mp4
 .env
+.claude/worktrees/
+projects-dev/
