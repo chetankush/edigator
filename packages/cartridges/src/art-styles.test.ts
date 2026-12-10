@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { ART_GROUPS, ART_STYLES, BLUEPRINTS, STYLE_PACKS, VIDEO_TYPES, recommendArtStyles, styleLibrary, videoType } from "./index.ts";
 
@@ -33,9 +34,14 @@ test("video types point at real styles and a blueprint, and lead the recommendat
   assert.equal(recommendArtStyles({ topic: "rome", format: "wide", prefer: videoType("history")!.styles })[0].id, "map-desk");
 });
 
-test("every art style has a sample film and the prompts that made it", () => {
+test("every art style has its prompts, and the original styles their sample films", () => {
+  assert.ok(ART_STYLES.length >= 50, "the site says 50+ styles");
   for (const s of ART_STYLES) {
     const f = styleLibrary(s.id).films;
-    assert.ok(f.length && f[0].video && f[0].styleYourIdea.includes("[YOUR IDEA HERE]") && f[0].exact, s.id);
+    assert.ok(f.length && f[0].styleYourIdea.includes("[YOUR IDEA HERE]") && f[0].exact, s.id);
   }
+  const lemo = ART_STYLES.filter((s) => s.group === "lemo");
+  assert.equal(lemo.length, 99);
+  for (const s of lemo) assert.ok(existsSync(new URL(`../../../apps/web/public${s.poster}`, import.meta.url)), `${s.id} picture`);
+  assert.ok(ART_STYLES.filter((s) => styleLibrary(s.id).films[0].video).length >= 43);
 });

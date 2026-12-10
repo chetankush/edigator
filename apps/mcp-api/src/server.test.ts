@@ -38,7 +38,7 @@ test("an agent builds, checks, inspects and exports a video over MCP", { timeout
 
   try {
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(tools, ["add_asset", "add_media_clip", "attach_sound_design", "auto_rough_cut", "check_project", "create_code_scene", "create_project", "edit_shot_code", "get_art_style", "get_project_context", "get_shot_code", "get_writing_guide", "import_transcript", "insert_cartridge_shot", "list_art_styles", "list_cartridges", "list_projects", "list_video_types", "recommend_art_style", "redo", "remove_clip", "render_shot_stills", "set_brief", "set_captions", "set_chapters", "set_style", "split_clip", "trigger_export", "undo", "update_clip"]);
+    assert.deepEqual(tools, ["add_asset", "add_media_clip", "attach_sound_design", "auto_edit", "auto_rough_cut", "beat_edit", "check_project", "create_code_scene", "create_project", "edit_shot_code", "get_art_style", "get_project_context", "get_shot_code", "get_writing_guide", "import_transcript", "insert_cartridge_shot", "list_art_styles", "list_cartridges", "list_projects", "list_video_types", "recommend_art_style", "redo", "remove_clip", "render_shot_stills", "set_brief", "set_captions", "set_chapters", "set_graphics", "set_style", "split_clip", "trigger_export", "undo", "update_clip"]);
 
     assert.equal((await call("create_project", { projectId: "doc", width: 640, height: 360 })).isError, undefined);
     assert.equal((await call("create_project", { projectId: "doc" })).isError, true, "no overwriting a project");
@@ -49,7 +49,7 @@ test("an agent builds, checks, inspects and exports a video over MCP", { timeout
     assert.ok((await call("list_video_types", {})).json().some((t: any) => t.id === "science-math" && t.tools.includes("manim")));
     assert.match((await call("get_writing_guide", {})).content[0].text, /# Humanizer/);
     const typed = (await call("recommend_art_style", { topic: "anything", format: "vertical", videoType: "what-if", n: 1 })).json()[0];
-    assert.equal(typed.id, "what-if-3d"); assert.equal(typed.preview, "/#/style/what-if-3d");
+    assert.equal(typed.id, "what-if-3d"); assert.equal(typed.preview, "/app#/style/what-if-3d");
     assert.equal((await call("create_project", { projectId: "typed", blueprint: "short", artStyle: "what-if-3d", videoType: "what-if", topic: "what if the moon vanished", script: "Hi." })).isError, undefined);
     assert.equal((await call("set_brief", { projectId: "typed", script: "A better script." })).isError, undefined);
     const tctx = (await call("get_project_context", { projectId: "typed" })).content[0].text;

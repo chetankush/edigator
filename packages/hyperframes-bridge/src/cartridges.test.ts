@@ -17,19 +17,26 @@ const shots: [string, object][] = [
   ["vox-chart", { title: "Books printed (millions)", bars: [{ label: "1450s", value: 0.1 }, { label: "1500s", value: 20 }, { label: "1550s", value: 150 }], decimals: 1 }],
   ["vox-timeline", { title: "Key dates", events: [{ year: "1440", label: "Gutenberg's press" }, { year: "1455", label: "The Bible" }, { year: "1517", label: "95 Theses spread" }] }],
   ["stickman-2d", { poses: [{ at: 0, pose: "stand" }, { at: 0.8, pose: "wave" }, { at: 2, pose: "think" }], expressions: [{ at: 0, expression: "happy" }, { at: 2, expression: "surprised" }], walks: [{ at: 0.2, duration: 0.6, toX: 0.4 }], bubbles: [{ at: 1, duration: 1.5, text: "What if books were cheap?" }] }],
+  ["ui-words", { text: "What if it took one click?", glow: ["one", "click"] }],
+  ["ui-glow", { prompt: "Edit my video", headline: "Drop it in. Get it edited." }],
+  ["ui-device", { assetId: "shot", device: "window", badges: ["Pauses cut", "Captions", "Zooms"], headline: "See it all" }],
+  ["ui-bubbles", { center: "Edigator" }],
+  ["ui-blocks", {}],
   ["stickman-3d", { poses: [{ at: 0, pose: "stand" }, { at: 1, pose: "cheer" }], orbitDegrees: 30 }],
 ];
 
 test("every cartridge passes the HyperFrames check, with captions on", { timeout: 600_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "cart-proj-"));
   const screen = join(dir, "screen.mp4");
+  const shot = join(dir, "shot.png");
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1600x1000", "-frames:v", "1", shot]);
   execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=4", "-pix_fmt", "yuv420p", screen]);
   const D = 90; // 3 s each
   const p = await writeProject({
     id: "carts", version: 0,
     config: { fps: 30, width: 1280, height: 720, blueprint: "documentary", stylePackId: "noir", soundPaletteId: "none" },
     stylePacks: [{ id: "noir", tokens: { "color-bg": "#0f0f12", "color-fg": "#f5f5f0", "color-accent": "#e8b04b", "color-surface": "#23232b", "font-body": "Inter" } }],
-    assets: { screen: { id: "screen", kind: "video", path: screen } },
+    assets: { screen: { id: "screen", kind: "video", path: screen }, shot: { id: "shot", kind: "image", path: shot } },
     tracks: {
       animation: shots.map(([id, props], i) => ({ id: `s${i}-${id}`, mode: "cartridge", cartridgeId: id, props, startFrame: i * D, durationFrames: D })),
       captions: {

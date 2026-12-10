@@ -39,3 +39,10 @@ test("a cut that keeps nothing is refused and changes nothing", () => {
   assert.throws(() => applyRoughCut(p, "cam-1", [[20, 30]]), /remove all/);
   assert.equal(p.tracks.video[0].id, "cam-1");
 });
+
+test("a cut through a word's stretched times keeps its caption, once", () => {
+  const p = base();
+  p.assets.cam.transcript = [{ text: "We", start: 2, end: 3.2 }, { text: "go", start: 3.2, end: 3.5 }];
+  applyRoughCut(p, "cam-1", [[0, 2.2], [3, 10]]); // the silence 2.2 to 3 sits inside "We"
+  assert.deepEqual(p.tracks.captions.words.map((w) => w.text), ["We", "go"]);
+});

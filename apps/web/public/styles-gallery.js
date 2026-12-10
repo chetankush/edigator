@@ -76,6 +76,7 @@ function texture(st) {
 
 // ---- artboard: a mini frame in the style (bg, motif, headline in the display font, caption sample) ----
 export function artboard(st, { format = "vertical", size = "card" } = {}) {
+  if (st.poster) return el("div", { class: `artboard ab-poster ${format} ${size}`, "aria-hidden": "true" }, el("img", { src: st.poster, alt: "", loading: "lazy" }));
   const t = st.tokens;
   const words = (st.sample || st.title).split(" ");
   const hi = words.reduce((best, w) => (w.length > best.length ? w : best), "");
@@ -88,7 +89,7 @@ export function artboard(st, { format = "vertical", size = "card" } = {}) {
 
 // ---- details sheet ----
 export function styleDetails(st, groups) {
-  const row = (k, v) => el("div", { class: "sd-row" }, el("b", {}, k), el("span", {}, v));
+  const row = (k, v) => v && el("div", { class: "sd-row" }, el("b", {}, k), el("span", {}, v));
   return el("div", { class: "sd" },
     el("div", { class: "sd-head" }, el("h3", {}, st.title), el("span", { class: "pill" }, groups[st.group]), el("span", { class: "pill" }, st.engine.toUpperCase()),
       ...st.formats.map((f) => el("span", { class: "pill" }, f === "vertical" ? "9:16" : "16:9")), st.needsImage ? el("span", { class: "pill warn" }, "needs your image") : null),
@@ -96,7 +97,8 @@ export function styleDetails(st, groups) {
     el("div", { class: "sd-pal" }, st.palette.map((c) => el("div", { class: "sd-sw" }, el("i", { style: { background: c } }), el("code", {}, c)))),
     row("Type", st.tokens["font-display"] === st.tokens["font-body"] ? st.tokens["font-body"] : `${st.tokens["font-display"]} + ${st.tokens["font-body"]}`),
     row("Captions", st.captions), row("Texture", st.texture), row("Motion", st.motion), row("Sound", st.sound),
-    row("Best for", st.suits.join(", ")));
+    row("Best for", st.suits.join(", ")),
+    st.group === "lemo" && row("Credit", "Picture and sample film: Lemo-Opuscar by LemoLab, CC BY 4.0"));
 }
 
 // ---- gallery: filter chips, search, suggested picks, artboard cards ----

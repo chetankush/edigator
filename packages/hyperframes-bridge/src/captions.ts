@@ -6,13 +6,13 @@ const r = (n: number) => Math.round(n * 1000) / 1000;
 
 type Word = CaptionTrack["words"][number];
 
-/** Lines of words: a new line after `perLine` words or a pause longer than 0.6 s. */
+/** Lines of words: a new line after `perLine` words, the end of a sentence, or a pause longer than 0.6 s. */
 export function captionLines(words: Word[], perLine: number, fps: number): Word[][] {
   const lines: Word[][] = [];
   let cur: Word[] = [];
   for (const w of [...words].sort((a, b) => a.startFrame - b.startFrame)) {
     const last = cur[cur.length - 1];
-    if (cur.length && (cur.length >= perLine || (w.startFrame - last.endFrame) / fps > 0.6)) { lines.push(cur); cur = []; }
+    if (cur.length && (cur.length >= perLine || /[.?!]$/.test(last.text) || (w.startFrame - last.endFrame) / fps > 0.6)) { lines.push(cur); cur = []; }
     cur.push(w);
   }
   if (cur.length) lines.push(cur);

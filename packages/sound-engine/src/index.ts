@@ -136,7 +136,9 @@ function input(s: Source): string[] {
 
 function place(i: number, s: Source, label: string): string {
   const ms = Math.round(s.startSec * 1000);
-  return `[${i}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${s.volume},adelay=${ms}|${ms}[${label}]`;
+  const d = s.durationSec ?? 0;
+  const soft = d > 0.1 ? `afade=t=in:d=0.008,afade=t=out:st=${(d - 0.008).toFixed(4)}:d=0.008,` : ""; // no click at a cut
+  return `[${i}:a]asetpts=PTS-STARTPTS,${soft}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${s.volume},adelay=${ms}|${ms}[${label}]`;
 }
 
 function bus(labels: string[], name: string): string {
@@ -174,7 +176,9 @@ export async function mixSoundtrack(p: ProjectManifest, sfx: PlacedSound[], dura
     if (vL.length) finals.push("voice");
     if (mL.length) finals.push("music");
   }
-  parts.push(`${finals.map((l) => `[${l}]`).join("")}amix=inputs=${finals.length}:normalize=0:dropout_transition=0,apad=whole_dur=${durationSec},atrim=duration=${durationSec}[mix]`);
+  // a silent bed as long as the film: apad after amix left it short when a clip's sound ended before its picture
+  parts.push(`anullsrc=r=48000:cl=stereo:d=${durationSec}[bed]`);
+  parts.push(`[bed]${finals.map((l) => `[${l}]`).join("")}amix=inputs=${finals.length + 1}:normalize=0:dropout_transition=0,atrim=duration=${durationSec}[mix]`);
   const graph = parts.join(";");
 
   // Pass 1: measure loudness. Pass 2: normalize to -14 LUFS / -1 dBTP with the measured values.

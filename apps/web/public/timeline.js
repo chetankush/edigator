@@ -212,13 +212,13 @@ export class Timeline {
         }
         ctx.restore();
         if (sel) {
-          ctx.strokeStyle = "#e8b04b";
+          ctx.strokeStyle = "#ffffff";
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.roundRect(x + 1, y + 1, w - 2, h - 2, 6);
           ctx.stroke();
           if (!row.readOnly) {
-            ctx.fillStyle = "#e8b04b";
+            ctx.fillStyle = "#ffffff";
             ctx.fillRect(x + 1, y + 6, 3, h - 12);
             ctx.fillRect(x + w - 4, y + 6, 3, h - 12);
           }
@@ -228,14 +228,14 @@ export class Timeline {
 
     // snap guide
     if (this.drag?.snapX !== undefined) {
-      ctx.fillStyle = "rgba(232,176,75,.6)";
+      ctx.fillStyle = "rgba(246,180,124,.85)";
       ctx.fillRect(Math.round(this.drag.snapX), RULER_H, 1, H);
     }
 
     // playhead
     const px = this.x(this.frame);
     if (px >= LABEL_W) {
-      ctx.fillStyle = "#e8b04b";
+      ctx.fillStyle = "#ffffff";
       ctx.fillRect(Math.round(px), 0, 2, H);
       ctx.beginPath();
       ctx.moveTo(px - 5, 0); ctx.lineTo(px + 7, 0); ctx.lineTo(px + 1, 8); ctx.closePath();

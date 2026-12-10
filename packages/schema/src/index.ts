@@ -28,6 +28,7 @@ export const MediaAsset = z.object({
   peaksPath: z.string().optional(),
   silences: z.array(z.tuple([z.number(), z.number()])).optional(), // [start, end] seconds
   transcript: Transcript.optional(),
+  beats: z.object({ bpm: z.number(), offsetSec: z.number() }).optional(), // music: a beat falls at offsetSec + n * 60 / bpm
 });
 
 const TimedClip = z.object({
@@ -36,10 +37,16 @@ const TimedClip = z.object({
   durationFrames: Frames,
 });
 
+// crop: fill the frame (instead of fitting the whole picture in), centred on x (0 to 1 across the picture); x2 drifts the crop there over the clip.
+export const Crop = z.object({ x: z.number().min(0).max(1), x2: z.number().min(0).max(1).optional() });
+
 export const VideoClip = TimedClip.extend({
   assetId: Id,
   mediaStartFrame: Frame.default(0), // trim into the source
   hasAudio: z.boolean().default(true),
+  // punch-in: hold = framed tighter for the whole clip, slow = pushes in across it; x,y = focus (0 to 1)
+  crop: Crop.optional(),
+  zoom: z.object({ scale: z.number().min(1).max(3), x: z.number().min(0).max(1).default(0.5), y: z.number().min(0).max(1).default(0.4), move: z.enum(["hold", "slow"]).default("hold") }).optional(),
 });
 
 export const AudioClip = TimedClip.extend({
@@ -88,6 +95,7 @@ export const ProjectManifest = z.object({
     stylePackId: Id,
     soundPaletteId: z.string(),
     artStyleId: z.string().optional(), // the art style the film is built in (see @editor/cartridges ART_STYLES)
+    graphics: z.object({ look: z.string(), motion: z.string(), speed: z.number().min(0.5).max(2) }).partial().optional(), // YouTube graphics (see @editor/cartridges LOOKS, MOTIONS)
     videoType: z.string().optional(), // what kind of video this is (see @editor/cartridges VIDEO_TYPES)
     brief: z.object({ topic: z.string().max(500).default(""), script: z.string().max(20000).default(""), reference: z.string().max(500).optional(), stylePrompt: z.string().max(40000).optional() }).optional(),
   }),

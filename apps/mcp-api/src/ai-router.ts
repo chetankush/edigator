@@ -1,7 +1,8 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
-import { promptSchema, runAiTurn } from "./ai-editor.ts";
+import { askChatGpt, promptSchema, runAiTurn } from "./ai-editor.ts";
 import { AiError, createChatGptAuth, SIGN_IN_WINDOW } from "./chatgpt-auth.ts";
+import type { Brain } from "./agents.ts";
 import { NotFound } from "./ops.ts";
 
 const CALLBACK = "/api/ai/auth/callback";
@@ -87,12 +88,16 @@ export function createAiRouter(enabled: boolean) {
     const browserState = req.get("cookie")?.match(/(?:^|;\s*)edigator_ai_state=([A-Za-z0-9_-]+)/)?.[1];
     const result = await auth.finish({ state: str(req.query.state), browserState, code: str(req.query.code), clientId: str(req.query.client_id), error: str(req.query.error) });
     if (!result) {
-      res.status(400).type("html").send('<!doctype html><title>Edigator sign-in</title><h1>This sign-in request expired</h1><p><a href="/">Return to Edigator</a> and try again from AI Editor.</p>');
+      res.status(400).type("html").send('<!doctype html><title>Edigator sign-in</title><h1>This sign-in request expired</h1><p><a href="/app">Return to Edigator</a> and try again from AI Editor.</p>');
       return;
     }
     res.clearCookie(COOKIE, cookie);
-    res.redirect(303, `/?ai=${result.outcome}#/p/${result.projectId}`);
+    res.redirect(303, `/app?ai=${result.outcome}#/p/${result.projectId}`);
   }
 
-  return { router, callback, callbackPath: CALLBACK };
+  /** The owner's ChatGPT plan as a brain for auto edit, or null when it isn't connected. */
+  const brain = async (): Promise<Brain | null> =>
+    enabled && (await auth.status()).state === "connected" ? (instructions, input) => askChatGpt(instructions, input, { accessToken: auth.accessToken }) : null;
+
+  return { router, callback, callbackPath: CALLBACK, brain };
 }

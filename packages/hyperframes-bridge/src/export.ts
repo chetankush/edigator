@@ -52,7 +52,7 @@ export async function chunkHash(p: ProjectManifest, a: number, b: number, engine
   const overlaps = (c: { startFrame: number; durationFrames: number }) => c.startFrame < b && c.startFrame + c.durationFrames > a;
   const video = await Promise.all(p.tracks.video.filter(overlaps).map(async (c) => {
     const asset = p.assets[c.assetId];
-    return [rel(c.startFrame), c.durationFrames, c.mediaStartFrame, asset.kind, await fingerprint(asset.path)];
+    return [rel(c.startFrame), c.durationFrames, c.mediaStartFrame, asset.kind, await fingerprint(asset.path), ...(c.zoom ? [c.zoom] : [])];
   }));
   const shots = await Promise.all(p.tracks.animation.filter(overlaps).map(async (c) => {
     const assetIds = JSON.stringify(c.props ?? {}).match(/"assetId":"([^"]+)"/g)?.map((m) => m.slice(11, -1)) ?? [];
@@ -81,6 +81,20 @@ export interface ExportOptions {
   engineVersion?: string;
   elevenLabs?: Omit<ElevenLabsOpts, "cacheDir">;
   onProgress?: (p: ExportProgress) => void;
+  /** Plan limits applied to the final picture: scale down to maxHeight and/or burn in a watermark. */
+  finish?: { maxHeight?: number; watermark?: string };
+}
+
+/** ffmpeg -vf for the plan limits, or null when the picture can be copied as it is. */
+/** "720p" means the short side, so a vertical 720p video is 720x1280. */
+export function finishFilter(height: number, f: ExportOptions["finish"], width = Infinity): string | null {
+  const parts: string[] = [];
+  if (f?.maxHeight && Math.min(width, height) > f.maxHeight) parts.push(width < height ? `scale=${f.maxHeight}:-2` : `scale=-2:${f.maxHeight}`);
+  if (f?.watermark) {
+    const text = f.watermark.replace(/[^A-Za-z0-9 .\-]/g, "");
+    parts.push(`drawtext=text='${text}':fontcolor=white@0.85:fontsize=min(w\\,h)/28:box=1:boxcolor=black@0.35:boxborderw=12:x=w-tw-h/30:y=h-th-h/30`);
+  }
+  return parts.length ? parts.join(",") : null;
 }
 
 export async function exportFilm(input: ProjectManifest, buildDir: string, out: string, o: ExportOptions) {
@@ -112,6 +126,12 @@ export async function exportFilm(input: ProjectManifest, buildDir: string, out: 
   await writeFile(list, chunks.map((c) => `file '${join(chunkDir, `${c.hash}.mp4`).replace(/'/g, "'\\''")}'`).join("\n"));
   const picture = join(work, "picture.mp4");
   await run("ffmpeg", ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v:0", "-c", "copy", "-an", picture]);
+  const vf = finishFilter(p.config.height, o.finish, p.config.width);
+  if (vf) {
+    const raw = join(work, "picture-raw.mp4");
+    await rename(picture, raw);
+    await run("ffmpeg", ["-v", "error", "-y", "-i", raw, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-an", picture]);
+  }
 
   report({ stage: "sound", done: 0, total: 1 });
   const sfx = await resolveSfxHooks(p, join(o.cacheDir, "sfx"), { elevenLabs: o.elevenLabs });

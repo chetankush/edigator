@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node src/server.ts"
+    "start": "node src/server.ts",
+    "start:hosted": "EDIGATOR_ACCOUNTS=1 node src/server.ts",
+    "admin": "node src/admin.ts"
   },
   "dependencies": {
     "@editor/cartridges": "workspace:*",
@@ -12,10 +14,12 @@
     "@editor/ingest": "workspace:*",
     "@editor/schema": "workspace:*",
     "@editor/sound-engine": "workspace:*",
+    "@hyperframes/player": "0.10.10",
+    "@langchain/core": "^1.5.2",
+    "@langchain/langgraph": "^1.7.7",
     "@modelcontextprotocol/sdk": "1.32.2",
     "express": "^5.2.1",
     "jose": "6.2.19",
-    "zod": "^4.1.0",
-    "@hyperframes/player": "0.10.10"
+    "zod": "^4.1.0"
   }
 }

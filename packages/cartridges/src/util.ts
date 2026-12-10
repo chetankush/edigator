@@ -8,6 +8,8 @@ export interface Ctx {
   fps: number;
   /** Project-relative path of an asset, e.g. "assets/cam.mp4" (no leading slash). */
   assetSrc: (assetId: string) => string;
+  /** The project's graphics look and animation (YouTube graphics follow it). */
+  graphics?: { look?: string; motion?: string; speed?: number };
 }
 
 /** Escape user text for HTML element content and attribute values. */

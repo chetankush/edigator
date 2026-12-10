@@ -47,7 +47,7 @@ export function shotHash(shot: ShotClip, p: ProjectManifest): string {
   return createHash("sha256")
     .update(JSON.stringify([
       shot.mode, shot.cartridgeId ?? null, shot.props ?? null, shot.htmlSource ?? null,
-      shot.durationFrames, fps, width, height, stylePackOf(p)?.tokens ?? null,
+      shot.durationFrames, fps, width, height, stylePackOf(p)?.tokens ?? null, p.config.graphics ?? null,
     ]))
     .digest("hex");
 }
@@ -75,7 +75,7 @@ export function shotHtml(shot: ShotClip, p: ProjectManifest): { html: string; ve
   if (shot.mode === "hyperframes_html") return { html: shot.htmlSource!, vendor: [] };
   const { fps, width, height } = p.config;
   return renderCartridge(shot.cartridgeId!, shot.props, {
-    shotId: shot.id, width, height, fps, durationSec: shot.durationFrames / fps,
+    shotId: shot.id, width, height, fps, durationSec: shot.durationFrames / fps, graphics: p.config.graphics,
     assetSrc: (id) => {
       const a = p.assets[id];
       if (!a) throw new Error(`shot ${shot.id}: unknown asset ${id}`);
@@ -120,12 +120,22 @@ export async function writeProject(input: unknown, dir: string): Promise<Project
   for (const v of vendors) await copyFile(VENDOR_FILES[v], join(dir, "assets", "vendor", `${v}.min.js`));
 
   const fill = `position:absolute;left:0;top:0;width:${width}px;height:${height}px`;
+  const push: string[] = []; // slow punch-ins, on the film's own timeline
+  // A zoomed clip sits in a scaled wrapper ("_" can't appear in a clip id, so its id is unique).
+  const zoomed = (c: (typeof p.tracks.video)[number], media: string) => {
+    if (!c.zoom || c.zoom.scale === 1) return media;
+    const { scale, x, y, move } = c.zoom;
+    if (move === "slow") push.push(`tl.fromTo("#${c.id}_zoom", { scale: 1 }, { scale: ${scale}, duration: ${s(c.durationFrames)}, ease: "none", immediateRender: false }, ${s(c.startFrame)});`);
+    return `<div id="${c.id}_zoom" data-layout-allow-overflow style="${fill};z-index:1;transform-origin:${+(x * 100).toFixed(2)}% ${+(y * 100).toFixed(2)}%${move === "hold" ? `;transform:scale(${scale})` : ""}">${media}</div>`;
+  };
   const videos = p.tracks.video.map((c) => {
     const a = p.assets[c.assetId];
     const timing = `data-start="${s(c.startFrame)}" data-duration="${s(c.durationFrames)}" data-track-index="0"`;
-    if (a.kind === "image") return `<img id="${c.id}" class="clip" src="${assetFile(a.id, a.path)}" ${timing} alt="" style="${fill};object-fit:cover;z-index:1">`;
+    if (a.kind === "image") return zoomed(c, `<img id="${c.id}" class="clip" src="${assetFile(a.id, a.path)}" ${timing} alt="" style="${fill};object-fit:cover;z-index:1">`);
     const sound = c.hasAudio ? 'data-has-audio="true"' : "muted";
-    return `<video id="${c.id}" class="clip" src="${assetFile(a.id, a.path)}" ${timing} data-media-start="${s(c.mediaStartFrame)}" ${sound} playsinline style="${fill};object-fit:contain;z-index:1"></video>`;
+    if (c.crop?.x2 !== undefined) push.push(`tl.fromTo("#${c.id}", { objectPosition: "${+(c.crop.x * 100).toFixed(2)}% 50%" }, { objectPosition: "${+(c.crop.x2 * 100).toFixed(2)}% 50%", duration: ${s(c.durationFrames)}, ease: "none", immediateRender: false }, ${s(c.startFrame)});`);
+    const fit = c.crop ? `object-fit:cover;object-position:${+(c.crop.x * 100).toFixed(2)}% 50%` : "object-fit:contain";
+    return zoomed(c, `<video id="${c.id}" class="clip" src="${assetFile(a.id, a.path)}" ${timing} data-media-start="${s(c.mediaStartFrame)}" ${sound} playsinline style="${fill};${fit};z-index:1"></video>`);
   });
   const shots = p.tracks.animation.map(
     (c, i) => `<div id="${c.id}" data-composition-id="${c.id}" data-composition-src="compositions/${c.id}.html" data-start="${s(c.startFrame)}" data-duration="${s(c.durationFrames)}" data-track-index="1" data-track-kind="graphics" data-width="${width}" data-height="${height}" style="z-index:${2 + i}"></div>`,
@@ -150,7 +160,7 @@ ${vendors.map((v) => `<script src="assets/vendor/${v}.min.js"></script>`).join("
 <div id="root" data-composition-id="main" data-start="0" data-duration="${s(end)}" data-fps="${fps}" data-width="${width}" data-height="${height}">
 ${[...videos, ...shots, ...captions, ...audios].join("\n")}
 </div>
-<script>window.__timelines = window.__timelines || {}; window.__timelines["main"] = gsap.timeline({ paused: true });</script>
+<script>window.__timelines = window.__timelines || {}; (function () { const tl = gsap.timeline({ paused: true }); ${push.join(" ")} window.__timelines["main"] = tl; })();</script>
 </body>
 </html>
 `;

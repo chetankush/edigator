@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pricing · Edigator</title>
+<meta name="description" content="Start free. Pro and Team plans for more exports, higher quality and teams.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='11' fill='%23f6b26b'/%3E%3Crect y='11' width='32' height='11' fill='%23ea7a35'/%3E%3Crect y='22' width='32' height='10' fill='%23b9431c'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap">
+<script>(function(){var d=document.documentElement;d.classList.add("js");var t=null;try{t=localStorage.getItem("edg-theme")}catch(e){}d.dataset.theme=t||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")})()</script>
+<link rel="stylesheet" href="/site.css">
+<script type="module" src="/site.js"></script>
+</head>
+<body>
+<header class="nav"><div class="wrap top">
+  <a class="mark" href="/"><i aria-hidden="true"></i>Edigator</a>
+  <nav aria-label="Main"><a href="/#examples">Examples</a><a href="/#editor">Editor</a><a href="/#teams">Teams</a><a href="/pricing" aria-current="page">Pricing</a></nav>
+  <div class="act"><button class="theme" type="button" aria-label="Switch light or dark mode" title="Light or dark"><svg class="sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z"/></svg></button><a class="btn ghost" href="/app#/login">Log in</a><a class="btn ink" href="/app#/signup">Start free</a></div>
+</div></header>
+
+<main class="wrap">
+  <section class="p-hero">
+    <h1 class="rv">Start free.<br><span class="grad">Grow when ready.</span></h1>
+    <p class="sub rv" style="--d:.1s">Every plan includes all 50+ styles and your AI agent.</p>
+    <div class="toggle" role="group" aria-label="Billing period">
+      <button type="button" data-period="month" aria-pressed="true">Monthly</button>
+      <button type="button" data-period="year" aria-pressed="false">Yearly</button>
+    </div>
+  </section>
+
+  <section class="plans rv" style="--d:.2s" aria-label="Plans">
+    <div class="plan">
+      <div><h2>Free</h2><p class="for">For trying it out</p></div>
+      <p class="price"><b>$0</b> <span>forever</span></p>
+      <a class="btn line block" href="/app#/signup">Start free</a>
+      <ul><li>3 exports a month</li><li>720p export</li><li class="no">Edigator watermark</li><li>All 50+ art styles</li><li>Connect your AI agent</li></ul>
+    </div>
+    <div class="plan pop">
+      <span class="badge">Most popular</span>
+      <div><h2>Pro</h2><p class="for">For creators</p></div>
+      <p class="price"><b data-month="$19" data-year="[PRO / YEAR]">$19</b> <span data-month="per month" data-year="per year">per month</span></p>
+      <button class="btn brand block" type="button" data-waitlist="pro">Join the Pro waitlist</button>
+      <ul><li class="head"><b>Everything in Free, plus</b></li><li>50 exports a month</li><li>1080p export</li><li>No watermark</li></ul>
+    </div>
+    <div class="plan">
+      <div><h2>Team</h2><p class="for">For small teams</p></div>
+      <p class="price"><b data-month="$49" data-year="[TEAM / YEAR]">$49</b> <span data-month="per seat / month" data-year="per seat / year">per seat / month</span></p>
+      <button class="btn line block" type="button" data-waitlist="team">Join the Team waitlist</button>
+      <ul><li class="head"><b>Everything in Pro, plus</b></li><li>200 exports a month</li><li>4K export</li><li>Shared projects <span class="soon">Soon</span></li></ul>
+    </div>
+  </section>
+
+  <section aria-labelledby="cmp">
+    <h2 id="cmp" style="font-size:40px; margin-bottom:28px">Compare plans</h2>
+    <div class="compare">
+      <table>
+        <thead><tr><th>Feature</th><th>Free</th><th>Pro</th><th>Team</th></tr></thead>
+        <tbody>
+          <tr><td>Exports per month</td><td>3</td><td>50</td><td>200</td></tr>
+          <tr><td>Export quality</td><td>720p</td><td>1080p</td><td>4K</td></tr>
+          <tr><td>Watermark</td><td>Yes</td><td>No</td><td>No</td></tr>
+          <tr><td>Art styles</td><td>All 50+</td><td>All 50+</td><td>All 50+</td></tr>
+          <tr><td>AI agent connection (MCP)</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+          <tr><td>Rough cut, captions, sound mix</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+          <tr><td>Shared projects</td><td>—</td><td>—</td><td>Soon</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="faq">
+    <h2>Billing questions</h2>
+    <details open><summary>What counts as an export?</summary><p>Each finished MP4 counts once. Previews and stills while you edit are free.</p></details>
+    <details><summary>When can I buy Pro?</summary><p>Paid plans open soon. Join the waitlist and you'll hear first.</p></details>
+    <details><summary>Can I cancel or get a refund?</summary><p>Paid plans are not open yet. The refund policy will be here before anyone can pay.</p></details>
+  </section>
+</main>
+
+<dialog class="wl" id="waitlist" aria-labelledby="wl-title">
+  <form method="dialog" id="wl-form" novalidate>
+    <h2 id="wl-title">Join the waitlist</h2>
+    <p class="muted" id="wl-sub">We'll email you when this plan opens.</p>
+    <label for="wl-email">Work email</label>
+    <input id="wl-email" name="email" type="email" required autocomplete="email" placeholder="you@company.com">
+    <p class="msg" id="wl-msg" role="status" aria-live="polite"></p>
+    <div class="row"><button class="btn line" type="button" value="cancel" id="wl-cancel">Cancel</button><button class="btn brand" type="submit" id="wl-go">Join</button></div>
+  </form>
+</dialog>
+
+<footer class="foot"><div class="wrap"><b style="color:var(--ink)">Edigator</b><a href="/">Home</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="mailto:[YOUR SUPPORT EMAIL]">Contact</a><span>© 2026 Edigator</span></div></footer>
+</body>
+</html>

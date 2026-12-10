@@ -3,8 +3,10 @@
 // editor; agents recommend one, ask the user, then build in it.
 // Sources: the "Claude Video Prompt Library" style cards (16:9 films, vertical shorts, one-script styles).
 
+import LEMO from "./lemo-styles.json" with { type: "json" };
+
 export type ArtFormat = "vertical" | "wide";
-export type ArtGroup = "explainer" | "shorts" | "film" | "illustration";
+export type ArtGroup = "explainer" | "shorts" | "film" | "illustration" | "lemo";
 export type Motif =
   | "planet" | "wave" | "city" | "pixel" | "ink" | "collage" | "forest" | "sky" | "halftone" | "lantern" | "ripples"
   | "trees" | "portrait" | "bricks" | "scribble" | "grass" | "orbit" | "tower" | "gears" | "scroll" | "voxel" | "chalk"
@@ -30,6 +32,10 @@ export interface ArtStyle {
   motif: Motif;
   sample: string;
   needsImage?: boolean;
+  /** Preview picture, shown instead of the drawn artboard. */
+  poster?: string;
+  /** YouTube themes: the look and animation its yt-* graphics start with. */
+  graphics?: { look: string; motion: string; speed: number };
 }
 
 export const ART_GROUPS: Record<ArtGroup, string> = {
@@ -37,6 +43,7 @@ export const ART_GROUPS: Record<ArtGroup, string> = {
   shorts: "Vertical shorts",
   film: "Cinematic films",
   illustration: "Illustration & print",
+  lemo: "Lemo-Opuscar",
 };
 
 const BOTH: ArtFormat[] = ["vertical", "wide"];
@@ -610,7 +617,206 @@ export const ART_STYLES: ArtStyle[] = [
     recipe: "Needs an uploaded illustration. One full-screen shader with masks for hair, eyes and background.",
     motif: "portrait", sample: "Afternoon light", needsImage: true,
   },
+
+  // ---- Edigator originals (no sample film yet: the gallery shows the artboard) ----
+  {
+    id: "swiss-poster", title: "Swiss poster type", group: "explainer", formats: BOTH, engine: "2d",
+    suits: ["design", "architecture", "business", "strategy", "economics", "corporate", "minimal", "city"],
+    blurb: "Huge type on a strict grid, one red block, lots of white space. Clean and confident.",
+    palette: ["#f2f0eb", "#111111", "#e4322b", "#d9d6cf"],
+    tokens: tk("#f2f0eb", "#ffffff", "#111111", "#e4322b", "Inter"),
+    captions: "Inter Bold, black on off-white, flush left; spoken word in red #e4322b.",
+    texture: "Flat, no shadows; a 12-column grid, hairline rules and big numerals.",
+    motion: "Hard cuts on the beat; type and blocks slide along the grid with an expo ease over 0.4 s; nothing rotates.",
+    sound: "Minimal 120 bpm techno pulse, a click on each slide.",
+    recipe: "Every frame is a poster on a 12-column grid: one huge word or numeral (Inter 800, tight tracking), a red block, a hairline rule and a small caption. Data as plain bars and circles in black and red. Asymmetric layouts, one idea per frame.",
+    motif: "grid", sample: "Why cities have grids",
+  },
+  {
+    id: "blueprint", title: "Engineering blueprint", group: "explainer", formats: BOTH, engine: "2d",
+    suits: ["engineering", "invention", "machine", "how it works", "technology", "architecture", "physics", "aviation", "car"],
+    blurb: "White line drawings on blueprint blue that draw themselves, explode apart and click back together.",
+    palette: ["#123a7a", "#0d2b5e", "#e8f0ff", "#7fb2ff", "#ffd34d"],
+    tokens: tk("#123a7a", "#0d2b5e", "#e8f0ff", "#ffd34d", "JetBrains Mono", "Oswald"),
+    captions: "Oswald capitals, white on blueprint blue; spoken word in yellow #ffd34d.",
+    texture: "Fine white grid, cyan construction lines, dimension arrows, faint paper fold creases.",
+    motion: "Lines draw on stroke by stroke, parts explode apart and re-assemble, slow push-ins on details.",
+    sound: "Low drone, pencil and ruler scratches, mechanical clicks.",
+    recipe: "Draw the machine or building as white line art on blue: draw it on, label parts with dimension callouts in JetBrains Mono, explode the parts to show how they fit, and colour the moving part yellow. One mechanism per shot.",
+    motif: "gears", sample: "How a jet engine works",
+  },
+  {
+    id: "breaking-news", title: "Breaking news broadcast", group: "explainer", formats: BOTH, engine: "2d",
+    suits: ["news", "current events", "politics", "economy", "sports", "election", "report", "update", "world"],
+    blurb: "TV news graphics: a red BREAKING bar, lower thirds, a live ticker and maps with pulsing markers.",
+    palette: ["#0b1530", "#13244f", "#ffffff", "#d7192d", "#ffc400"],
+    tokens: tk("#0b1530", "#13244f", "#ffffff", "#d7192d", "Roboto", "Oswald"),
+    captions: "Roboto Bold white in a navy lower-third bar; key word in yellow #ffc400.",
+    texture: "Glossy studio gradients, light sweeps across graphics, a slow world-map loop behind panels.",
+    motion: "Wipes and push transitions, the red bar slams in, a ticker runs along the bottom, numbers count up.",
+    sound: "News sting, tense percussion bed, whooshes on wipes.",
+    recipe: "Cold open on the red BREAKING bar, then studio graphics: lower thirds, full-screen fact cards, a map with pulsing markers, a split screen for two sides. Keep the ticker running; every claim gets an on-screen source line.",
+    motif: "map", sample: "Breaking: the ocean is getting louder",
+  },
+  {
+    id: "film-noir", title: "Film noir", group: "film", formats: BOTH, engine: "2d",
+    suits: ["mystery", "crime", "true crime", "detective", "cold case", "conspiracy", "thriller", "spy"],
+    blurb: "Black and white, hard shadows through blinds, rain, and one red clue.",
+    palette: ["#0a0a0a", "#1e1e1e", "#e8e4da", "#8a8a8a", "#b8001f"],
+    tokens: tk("#0a0a0a", "#1e1e1e", "#e8e4da", "#b8001f", "Playfair Display", "Bebas Neue"),
+    captions: "Bebas Neue, off-white, small and low; the key word in blood red #b8001f.",
+    texture: "High-contrast black and white, venetian-blind light stripes, rain, heavy grain and gate weave.",
+    motion: "Slow dolly-ins, Dutch angles on the twist, smoke drifting through light shafts, an iris-out at the end.",
+    sound: "Muted trumpet, double bass, rain and a distant siren.",
+    recipe: "Silhouettes and hard shadows: a figure under a streetlamp, blinds across a desk, a typewritten case file. One light source per shot. Use red only for the single clue that matters.",
+    motif: "city", sample: "The case nobody closed",
+  },
+  {
+    id: "synthwave-sunset", title: "Synthwave sunset", group: "shorts", formats: BOTH, engine: "2d",
+    suits: ["retro", "80s", "music", "gaming", "what if", "space", "nostalgia", "cars", "future"],
+    blurb: "A striped sun over a neon grid, chrome titles and VHS glitches.",
+    palette: ["#0b0a1f", "#2a1052", "#ff4fa3", "#ffb347", "#25e0ff"],
+    tokens: tk("#0b0a1f", "#2a1052", "#ffffff", "#ff4fa3", "Anton"),
+    captions: "Anton capitals, white with a pink glow; spoken word cyan #25e0ff.",
+    texture: "Striped sun, perspective neon grid floor, scanlines, chromatic edges, soft bloom.",
+    motion: "The grid scrolls toward camera, the sun sinks, beat-synced flashes, VHS tracking glitch on cuts.",
+    sound: "Synthwave at 100 bpm with gated-reverb drums.",
+    recipe: "Horizon compositions: a striped half-sun, a cyan grid floor and a chrome title. Facts appear as neon signs; transitions are VHS glitches. Pink and cyan are the only accents.",
+    motif: "grid", sample: "What if the sun vanished?",
+  },
+  {
+    id: "kinetic-type", title: "Kinetic typography", group: "shorts", formats: BOTH, engine: "2d",
+    suits: ["motivation", "quotes", "speech", "podcast", "list", "facts", "advice", "music", "lyrics"],
+    blurb: "The words are the picture: every word lands on the voice, sized by how much it matters.",
+    palette: ["#111111", "#f5f5f0", "#ff5a1f", "#2b2b2b"],
+    tokens: tk("#111111", "#2b2b2b", "#f5f5f0", "#ff5a1f", "Montserrat", "Anton"),
+    captions: "The text is the picture: Anton for key words, Montserrat for the rest; spoken word orange #ff5a1f.",
+    texture: "Flat colour, no images; full-frame black↔white flips on each new idea.",
+    motion: "Scale pops, slides, masks and rotations snapped to word timings; whip pans between word blocks.",
+    sound: "Punchy beat with whooshes and hits on key words.",
+    recipe: "Build the video from the voiceover's word timings: 1–4 words on screen at a time, sized by importance, stacked and rotated into blocks. Flip the palette on each new idea. No illustrations.",
+    motif: "layers", sample: "Stop waiting",
+  },
+  {
+    id: "isometric-world", title: "Isometric 3D world", group: "explainer", formats: BOTH, engine: "3d",
+    suits: ["business", "startup", "saas", "how it works", "process", "logistics", "internet", "technology", "city"],
+    blurb: "Tiny pastel dioramas seen from above, with little people and parcels moving along paths.",
+    palette: ["#eef2fb", "#ffffff", "#2a3350", "#5b7cfa", "#ffb547", "#4fd1a5"],
+    tokens: tk("#eef2fb", "#ffffff", "#2a3350", "#5b7cfa", "Outfit"),
+    captions: "Outfit SemiBold, dark slate; spoken word in blue #5b7cfa.",
+    texture: "Soft-shaded low-poly blocks, gentle ambient occlusion, pastel ground, no outlines.",
+    motion: "Orthographic camera orbits 15°, buildings pop up with a springy ease, tokens travel along dotted paths.",
+    sound: "Upbeat marimba and plucks, soft pops.",
+    recipe: "One isometric diorama per idea (office, server room, warehouse, city block) in three.js with an orthographic camera. Show flows as dotted paths with moving tokens; label with rounded tags.",
+    motif: "voxel", sample: "Where your parcel goes",
+  },
+  {
+    id: "victorian-engraving", title: "Victorian engraving", group: "illustration", formats: BOTH, engine: "2d",
+    suits: ["nature", "biology", "plants", "animals", "medicine", "anatomy", "natural history", "science", "history"],
+    blurb: "Cross-hatched encyclopedia plates on foxed paper, with numbered parts and Latin names.",
+    palette: ["#f1e8d4", "#2b2118", "#6b4f2e", "#8c3a2b", "#4f6b3a"],
+    tokens: tk("#f1e8d4", "#faf4e6", "#2b2118", "#8c3a2b", "EB Garamond", "Playfair Display"),
+    captions: "EB Garamond italic in sepia ink; key word in oxblood #8c3a2b.",
+    texture: "Copperplate cross-hatching, foxed paper, plate marks, numbered specimen labels.",
+    motion: "Slow pans across plates, parts lift off the page on soft shadows, labels ink in.",
+    sound: "Harpsichord, quill scratches, page turns.",
+    recipe: "Each shot is an encyclopedia plate: an engraved specimen with numbered parts, Latin names in italic and a decorative rule. Zoom into one part at a time; reveal hidden layers (roots, organs) by peeling the engraving back.",
+    motif: "trees", sample: "Why trees talk underground",
+  },
+  {
+    id: "comic-pop", title: "Comic book pop art", group: "shorts", formats: BOTH, engine: "2d",
+    suits: ["action", "superhero", "story", "comedy", "sports", "battle", "legend", "kids", "gaming"],
+    blurb: "Thick inks, Ben-Day dots and big sound-effect words; the camera flies panel to panel.",
+    palette: ["#fff4d6", "#111111", "#ffd400", "#e0262b", "#1f6fd1"],
+    tokens: tk("#fff4d6", "#ffffff", "#111111", "#e0262b", "Poppins", "Bebas Neue"),
+    captions: "Speech balloons and caption boxes in Bebas Neue capitals; sound effects as big tilted words.",
+    texture: "Ben-Day dots, thick black inks, CMYK misregistration, white panel gutters.",
+    motion: "The camera slides from panel to panel; impact frames with speed lines and a shake on hits.",
+    sound: "Orchestral hits, punches and whooshes.",
+    recipe: "Lay the story out as a comic page, then fly the camera panel to panel. Characters in thick ink with flat colour and dot shading; every big moment gets a burst panel with a sound-effect word.",
+    motif: "halftone", sample: "The day the bridge danced",
+  },
+  {
+    id: "whiteboard-doodle", title: "Whiteboard doodle", group: "explainer", formats: BOTH, engine: "2d",
+    suits: ["education", "business", "how to", "process", "finance", "money", "health", "school", "training"],
+    blurb: "Marker doodles that draw themselves as the narrator speaks, on one big white board.",
+    palette: ["#ffffff", "#1a1a1a", "#2f6fe0", "#e2412f", "#f2f2f2"],
+    tokens: tk("#ffffff", "#f2f2f2", "#1a1a1a", "#2f6fe0", "Poppins", "Permanent Marker"),
+    captions: "Permanent Marker in black; spoken word underlined in blue #2f6fe0.",
+    texture: "Clean white board, slight marker bleed, faint eraser ghosts.",
+    motion: "Each doodle is drawn on in time with the voice, the camera pans to fresh board space, quick erase wipes.",
+    sound: "Marker squeaks over a light acoustic bed.",
+    recipe: "Draw every idea as a quick doodle: stick people, arrows, boxes and simple icons, written on as the narrator speaks. Blue for the main idea, red for warnings. Pan across one big board instead of cutting.",
+    motif: "scribble", sample: "How compound interest works",
+  },
+  {
+    id: "travel-poster", title: "Vintage travel poster", group: "illustration", formats: BOTH, engine: "2d",
+    suits: ["travel", "geography", "national park", "places", "nature", "tourism", "cities", "adventure", "road trip"],
+    blurb: "Flat screen-printed mountains, a big sun and bold place names, in gentle parallax.",
+    palette: ["#f3e3c3", "#e5733b", "#2f5d62", "#f6c453", "#26313a"],
+    tokens: tk("#f3e3c3", "#fff4dc", "#26313a", "#e5733b", "Lato", "Oswald"),
+    captions: "Oswald capitals in deep slate; spoken word in sunset orange #e5733b.",
+    texture: "Flat screen-printed shapes, a limited palette, paper texture, slight ink misregistration.",
+    motion: "4–6 flat layers in parallax, a slow sunrise, gentle cloud drift.",
+    sound: "Warm acoustic guitar, birds, wind.",
+    recipe: "Each place is a poster: bold flat mountains, a big sun, a small figure for scale and the place name in Oswald capitals. Numbers set as round poster badges.",
+    motif: "mountains", sample: "Seven wonders, one road trip",
+  },
+  {
+    id: "glass-ui", title: "Glass UI product", group: "film", formats: BOTH, engine: "2d",
+    suits: ["product", "launch", "app", "saas", "startup", "ai", "feature", "demo", "software"],
+    blurb: "Frosted-glass app cards floating over glowing colour orbs, with real UI moments.",
+    palette: ["#0b0f1a", "#1a2035", "#ffffff", "#7c8cff", "#5ee1c4"],
+    tokens: tk("#0b0f1a", "#1a2035", "#ffffff", "#7c8cff", "Inter"),
+    captions: "Inter SemiBold in white; key word in periwinkle #7c8cff.",
+    texture: "Frosted glass cards with background blur and 1 px light borders, soft colour orbs behind, fine noise.",
+    motion: "Cards float in 3D with slow parallax; UI animates like the real app (typing, toggles, charts filling); the camera tilts and pushes.",
+    sound: "Clean modern electronic with soft UI clicks.",
+    recipe: "Show the product as floating frosted-glass UI cards over glowing orbs. Animate one real interaction per shot; end on the logo and one line.",
+    motif: "hud", sample: "Introducing Nova",
+  },
+  // ---- YouTube editing themes: real footage plus the yt-* graphics (youtube.ts) ----
+  {
+    id: "creator-glass", title: "Creator glass", group: "explainer", formats: BOTH, engine: "2d",
+    graphics: { look: "glass", motion: "blur", speed: 1 },
+    suits: ["youtube", "talking head", "creator", "business", "ai", "technology", "tutorial", "lessons", "tips", "startup", "marketing"],
+    blurb: "The modern creator edit: you on camera, frosted-glass cards beside you, soft blue and violet light between.",
+    palette: ["#0a0f1f", "#3f7fd6", "#8a5fd0", "#ffffff", "#14183a"],
+    tokens: tk("#0a0f1f", "#151b33", "#ffffff", "#3f7fd6", "Outfit"),
+    captions: "Off for most of the film; key phrases appear as a white pill label (yt-label).",
+    texture: "Frosted glass panels, blurred colour light, no grain.",
+    motion: "Words blur into focus, cards float up; the camera punches in on the speaker every 8 to 15 seconds.",
+    sound: "Calm modern beat low under the voice, soft whoosh on each card.",
+    recipe: "Built around footage of a person talking. First cut the silences (auto_rough_cut), split the footage at sentence ends and alternate the framing: normal, then a punch-in (update_clip zoom scale 1.15 to 1.35 on the face), sometimes a slow push. In the first 30 seconds show something new every 3 to 5 seconds, later every 8 to 15. Use the ready-made graphics on what is being said: yt-list beside the speaker for points or pros and cons; yt-quote with a tight punch-in for a strong line; yt-number for a figure; yt-compare for before and after; yt-media in a browser or card frame for proof; yt-chapter to open each lesson; yt-label to name things. Start each graphic on the word it illustrates and hold it 3 to 6 seconds. Never cover the face: put cards on the empty side. Leave the speaker alone on screen at least half the time.",
+    motif: "hud", sample: "6 lessons from a year of AI",
+  },
+  {
+    id: "dark-documentary", title: "Dark documentary", group: "explainer", formats: BOTH, engine: "2d",
+    graphics: { look: "documentary", motion: "wipe", speed: 1 },
+    suits: ["youtube", "documentary", "investigation", "politics", "news", "case study", "history", "geopolitics", "war", "economy", "crime"],
+    blurb: "The investigative YouTube edit: near-black frames, cited sources underlined in red, tilted maps and a date line.",
+    palette: ["#0a0a0c", "#17171b", "#f6f3ec", "#d5232b", "#e9b949"],
+    tokens: tk("#0a0a0c", "#17171b", "#f6f3ec", "#d5232b", "Roboto", "Oswald"),
+    captions: "Off; sources and labels carry the text.",
+    texture: "Heavy vignette, black-and-white or red-tinted photos, warm dark studio footage.",
+    motion: "Slow constant push-ins, hard cuts, underlines that sweep across the source as it is read.",
+    sound: "Low tense drone, deep hits on numbers and dates, paper sound on sources.",
+    recipe: "A narrator on camera between evidence. Open with a 20 to 40 second preview of the strongest moments. After that, for every claim show its source on screen with yt-quote (source filled in, the key phrase in highlights); never invent a source or a quote. Places: yt-map with pins and a route. When: yt-date over the speaker. Figures: yt-number. Pictures: yt-media full screen, grade mono or tint, always pushing in slowly. Name people and places with yt-label. Return to the speaker (update_clip zoom, slow) for the meaning of each section, and split sections with yt-chapter. Change the picture every 4 to 8 seconds.",
+    motif: "map", sample: "The deal nobody read",
+  },
 ];
+
+// The Lemo-Opuscar library (github.com/lemomo-ai/lemo-opuscar). Only its style list lives here: its guides are
+// CC BY-NC, so the agent reads them from the user's own copy. Pictures: CC BY 4.0, LemoLab.
+ART_STYLES.push(...LEMO.map((s): ArtStyle => ({
+  id: `lemo-${s.slug}`, title: s.title, group: "lemo", formats: BOTH, engine: s.category === "3D & Miniature" ? "3d" : "2d",
+  suits: [...s.uses, s.category].map((t) => t.toLowerCase()),
+  blurb: `${s.category}. Good for ${s.uses.join(", ")}.${s.imageTool ? " Needs an AI image tool." : ""}`,
+  palette: s.palette, tokens: tk(s.bg, s.surface, s.fg, s.accent, "Inter"),
+  captions: "", texture: "", motion: "", sound: "",
+  recipe: `Build this with the Lemo-Opuscar library. Read ~/lemo-opuscar/AGENTS.md and ~/lemo-opuscar/styles/${s.slug}/STYLE.md in full and follow them (no copy there? git clone https://github.com/lemomo-ai/lemo-opuscar ~/lemo-opuscar). Keep the project's own format (vertical or wide) and captions.${s.imageTool ? " It draws with an AI image tool, which can cost money: ask the user before making any image." : ""}`,
+  motif: "blob", sample: s.film, poster: `/img/lemo/${s.slug}.webp`,
+})));
 
 export const ART_STYLE_IDS = ART_STYLES.map((s) => s.id);
 export const artStyle = (id: string) => ART_STYLES.find((s) => s.id === id);

@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ART_GROUPS, ART_STYLES, LIBRARY_GENERAL, SCRIPT_RULE, VIDEO_TYPES, artStyle, artStyleSummary, recommendArtStyles, styleLibrary, videoType } from "@editor/cartridges";
+import * as access from "./access.ts";
+import { AutoOptions, startAuto } from "./autopilot.ts";
 import * as ops from "./ops.ts";
 
 const Id = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/, "lowercase letters, digits and '-', starting with a letter");
@@ -19,7 +21,7 @@ const short = (p: { version: number }) => ({ ok: true, version: p.version });
 // Sent to every agent on connect: pick the look first, and let the user choose before building.
 const INSTRUCTIONS = `Edigator is a video editor that a person and you edit together. Making a video is a step-by-step conversation; at each step ask one short question and wait for the answer.
 1. Video type: call list_video_types and ask what kind of video they want (offer the types by title). Skip if they already said.
-2. Art style: call recommend_art_style with the topic, format and videoType. Name YOUR best pick and why in one line, plus two runner-ups, each with its preview link (the editor's address + "preview", e.g. http://127.0.0.1:7331/#/style/paper-collage, which plays the style's sample film). They can also browse all ${ART_STYLES.length} styles in the editor. Wait for their choice.
+2. Art style: call recommend_art_style with the topic, format and videoType. Name YOUR best pick and why in one line, plus two runner-ups, each with its preview link (the editor's address + "preview", e.g. http://127.0.0.1:7331/app#/style/paper-collage, which plays the style's sample film). They can also browse all ${ART_STYLES.length} styles in the editor. Wait for their choice.
    For "Copy a video's style" (videoType remake): study the reference with the watch skill (every frame and the transcript) and rea-video (shot by shot), then write a detailed style prompt in Markdown: look, palette, lighting, characters, camera moves, scene direction, script shape and timing, so a remake is one-of-one. Save it with set_brief stylePrompt and show it to the user.
 3. Script: ${SCRIPT_RULE}
 4. Build: create_project with videoType, artStyle, topic and the approved script (or set_brief on an existing project). Call get_art_style: its "prompts" are the exact prompts that made the style's sample films. Use "styleYourIdea" with [YOUR IDEA HERE] replaced by the user's idea as the brief for the build, and the recipe, palette, captions, texture, motion and sound for the details; never mix looks in one film.
@@ -27,12 +29,20 @@ const INSTRUCTIONS = `Edigator is a video editor that a person and you edit toge
 If the project already has a video type, art style, style prompt or script (get_project_context), keep them unless the user asks to change them.
 Changing the art style is a rebuild, not a recolour: when get_project_context shows "restyle", rebuild every pending shot from scratch in the new style (create_code_scene, same shotId and timing), one shot at a time, checking each with render_shot_stills, until nothing is pending.`;
 
-export function buildMcpServer({ by = "agent" } = {}): McpServer {
+/** who: the signed-in user (accounts on: only their projects, plan limits on export) or null (the local owner). */
+export function buildMcpServer({ by = "agent", who = null as access.Who } = {}): McpServer {
   const s = new McpServer({ name: "edigator", version: "1.0.0" }, { instructions: INSTRUCTIONS });
   const tool = <A extends z.ZodRawShape>(name: string, description: string, shape: A, fn: (a: z.infer<z.ZodObject<A>>) => Promise<any>) =>
-    s.registerTool(name, { description, inputSchema: shape }, async (a: any) => { try { return await fn(a); } catch (e) { return fail(e); } });
+    s.registerTool(name, { description, inputSchema: shape }, async (a: any) => {
+      try {
+        // every tool that names a project may only touch one of yours (create_project makes a new one)
+        if (typeof a?.projectId === "string" && name !== "create_project") access.assertOwns(who, a.projectId);
+        if (typeof a?.path === "string") access.assertAssetPath(who, a.path);
+        return await fn(a);
+      } catch (e) { return fail(e); }
+    });
 
-  tool("list_projects", "List projects, newest first.", {}, async () => ok(await ops.listProjects()));
+  tool("list_projects", "List projects, newest first.", {}, async () => ok(await access.listFor(who)));
 
   tool("list_video_types", "The kinds of video Edigator makes (explainer, what-if short, history, product launch, …): each with its format, suggested art styles, how to write its script and which tools to build it with. Ask the user which one first.", {},
     async () => ok(VIDEO_TYPES));
@@ -48,10 +58,10 @@ export function buildMcpServer({ by = "agent" } = {}): McpServer {
     topic: z.string().min(2).describe("what the video is about, in a few words"),
     format: z.enum(["vertical", "wide"]).optional(), mood: z.string().optional(), n: z.number().int().min(1).max(8).default(3),
     videoType: z.string().optional().describe("the video type id the user chose (list_video_types); its suggested styles rank first"),
-  }, async ({ videoType: vt, ...a }) => ok(recommendArtStyles({ ...a, prefer: vt ? videoType(vt)?.styles : undefined }).map((r) => ({ ...r, preview: `/#/style/${r.id}` }))));
+  }, async ({ videoType: vt, ...a }) => ok(recommendArtStyles({ ...a, prefer: vt ? videoType(vt)?.styles : undefined }).map((r) => ({ ...r, preview: `/app#/style/${r.id}` }))));
 
   tool("get_art_style", "Everything needed to build in one art style: palette, tokens, captions, texture, motion, sound, the shot recipe and the exact prompts that made its sample films (fill [YOUR IDEA HERE]).", { id: z.string() },
-    async ({ id }) => { const st = artStyle(id); if (!st) throw new Error(`unknown art style "${id}"`); return ok({ ...st, preview: `/#/style/${id}`, prompts: styleLibrary(id).films, startHere: LIBRARY_GENERAL }); });
+    async ({ id }) => { const st = artStyle(id); if (!st) throw new Error(`unknown art style "${id}"`); return ok({ ...st, preview: `/app#/style/${id}`, prompts: styleLibrary(id).films, startHere: LIBRARY_GENERAL }); });
 
   tool("create_project", "Create an empty project. Only after the user has confirmed an art style (see recommend_art_style). Pick a blueprint (format) and artStyle; times everywhere are integer frames at the project's fps.", {
     projectId: Id,
@@ -67,7 +77,7 @@ export function buildMcpServer({ by = "agent" } = {}): McpServer {
     width: z.number().int().min(16).max(7680).optional().describe("override the blueprint's size"),
     height: z.number().int().min(16).max(7680).optional(),
     fps: z.union([z.literal(30), z.literal(60)]).optional(),
-  }, async (a) => ok(ops.summary(await ops.createProject(a, by))));
+  }, async (a) => ok(ops.summary(await access.createFor(who, a, by))));
 
   tool("get_project_context", "Settings, style CSS, assets, every clip (scene HTML omitted) and the transcript as frame:word, optionally for one chapter. Read this before editing.", {
     projectId: Id, chapterId: Id.optional(),
@@ -89,8 +99,17 @@ export function buildMcpServer({ by = "agent" } = {}): McpServer {
   tool("update_clip", "Move, trim or retune a clip; for cartridge shots, change props (merged) or sfxHooks.", {
     projectId: Id, clipId: Id, startFrame: Frame.optional(), durationFrames: Frames.optional(), mediaStartFrame: Frame.optional(),
     volume: z.number().min(0).max(3.98).optional(), hasAudio: z.boolean().optional(), role: z.enum(["voice", "music", "sfx"]).optional(),
+    zoom: z.object({ scale: z.number().min(1).max(3), x: z.number().min(0).max(1).optional(), y: z.number().min(0).max(1).optional(), move: z.enum(["hold", "slow"]).optional() }).nullable().optional().describe("footage only: punch in. hold = tighter framing, slow = pushes in across the clip; x,y = focus 0 to 1; null removes it"),
+    crop: z.object({ x: z.number().min(0).max(1), x2: z.number().min(0).max(1).optional() }).nullable().optional().describe("footage only: fill the frame (a wide shot in a vertical video) centred on x, 0 to 1 across the picture; x2 drifts there over the clip; null fits the whole picture back in"),
     props: z.record(z.string(), z.unknown()).optional(), sfxHooks: z.array(Hook).optional(), expectedVersion: Version,
   }, async ({ projectId, clipId, expectedVersion, ...ch }) => ok(short(await ops.updateClip(projectId, clipId, ch, { expectedVersion, by }))));
+
+  tool("beat_edit", "Cut footage to the beat of a music track: each cut is a whole number of beats, laid back to back, with the music placed so its beats land on the cuts. The music asset must have finished importing (it then has a beat grid). crop fills a wide shot into a vertical frame around x.", {
+    projectId: Id, musicAssetId: Id, musicStartSec: z.number().min(0).optional().describe("where in the track to start, e.g. just before its drop; moved to the next beat"),
+    replace: z.boolean().optional().describe("clear the video track first"), musicVolume: z.number().min(0).max(3.98).optional(),
+    cuts: z.array(z.object({ assetId: Id, startSec: z.number().min(0), beats: z.number().positive(), crop: z.object({ x: z.number().min(0).max(1), x2: z.number().min(0).max(1).optional() }).optional(), zoom: z.object({ scale: z.number().min(1).max(3), x: z.number().min(0).max(1).optional(), y: z.number().min(0).max(1).optional(), move: z.enum(["hold", "slow"]).optional() }).optional() })).min(1),
+    expectedVersion: Version,
+  }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.beatEdit(projectId, a, { expectedVersion, by }))));
 
   tool("split_clip", "Split a video or audio clip in two at a timeline frame.", { projectId: Id, clipId: Id, atFrame: Frame, expectedVersion: Version },
     async ({ projectId, clipId, atFrame, expectedVersion }) => ok(short(await ops.splitClip(projectId, clipId, atFrame, { expectedVersion, by }))));
@@ -98,7 +117,7 @@ export function buildMcpServer({ by = "agent" } = {}): McpServer {
   tool("remove_clip", "Remove a clip from any track.", { projectId: Id, clipId: Id, expectedVersion: Version },
     async ({ projectId, clipId, expectedVersion }) => ok(short(await ops.removeClip(projectId, clipId, { expectedVersion, by }))));
 
-  tool("insert_cartridge_shot", "Place (or replace, by shotId) a ready-made shot: title-card, lower-third, smart-screen, vox-highlight, vox-chart, vox-timeline, stickman-2d, stickman-3d. Props are validated; see list_cartridges.", {
+  tool("insert_cartridge_shot", "Place (or replace, by shotId) a ready-made shot: title-card, lower-third, smart-screen, vox-highlight, vox-chart, vox-timeline, stickman-2d, stickman-3d, and the YouTube graphics yt-list, yt-quote, yt-number, yt-compare, yt-chapter, yt-label, yt-date, yt-map, yt-media. To turn a graphic into another kind, insert the new one with the same shotId and times. Props are validated; see list_cartridges.", {
     projectId: Id, shotId: Id, cartridgeId: z.string(), startFrame: Frame, durationFrames: Frames,
     props: z.record(z.string(), z.unknown()).default({}), sfxHooks: z.array(Hook).optional(), expectedVersion: Version,
   }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.insertCartridge(projectId, a, { expectedVersion, by }))));
@@ -132,6 +151,10 @@ export function buildMcpServer({ by = "agent" } = {}): McpServer {
     projectId: Id, artStyle: z.string().optional(), stylePack: z.string().optional(), tokens: z.record(z.string(), z.string()).optional(), soundPalette: z.string().optional(), expectedVersion: Version,
   }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.setStyle(projectId, a, { expectedVersion, by }))));
 
+  tool("set_graphics", "Change every YouTube graphic (yt-* shots) at once: card look, animation style, speed, colours or font. For one shot only, use update_clip props { look, motion }.", {
+    projectId: Id, ...ops.GraphicsPatch.shape, expectedVersion: Version,
+  }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.setGraphics(projectId, a, { expectedVersion, by }))));
+
   tool("set_brief", "Save the video type, topic and/or the approved (humanized) script on the project.", {
     projectId: Id, videoType: z.string().optional(), topic: z.string().max(500).optional(), script: z.string().max(20000).optional(),
     reference: z.string().max(500).optional().describe("link or path of a reference video to copy the style of"),
@@ -160,13 +183,21 @@ export function buildMcpServer({ by = "agent" } = {}): McpServer {
   tool("check_project", "Run the HyperFrames lint, runtime and layout check on the whole project.", { projectId: Id },
     async ({ projectId }) => { const c = await ops.checkProject(projectId); return ok({ ok: c.ok, findings: c.findings.slice(0, 30) }); });
 
+  const { useAi: _ai, ...autoShape } = AutoOptions.shape;
+  tool("auto_edit", "Edit a raw talking video in one go: transcribe, cut pauses, fillers and false starts, punch in, add captions and graphics, check, and (export: true) render the MP4. Waits until done. One undo brings the raw video back.", { projectId: Id, ...autoShape },
+    async ({ projectId, ...a }) => {
+      const r = await (await startAuto(projectId, a, { who })).done;
+      if (!r || r.status === "error") throw new Error(r?.error ?? "the project was deleted");
+      return ok({ ...r.report, steps: r.steps });
+    });
+
   tool("undo", "Undo the last change to the project.", { projectId: Id }, async ({ projectId }) => ok(short(await ops.undo(projectId, by))));
   tool("redo", "Redo the last undone change.", { projectId: Id }, async ({ projectId }) => ok(short(await ops.redo(projectId, by))));
 
   tool("trigger_export", "Render the film to MP4: unchanged chunks come from the cache, the rest render in parallel; music is ducked and the mix normalized to -14 LUFS. Waits until done.", {
     projectId: Id, name: z.string().max(80).optional(),
   }, async ({ projectId, name }) => {
-    const job = await ops.startExport(projectId, { name }).done;
+    const job = await access.exportFor(who, projectId, name).done;
     if (job.state === "error") throw new Error(job.error);
     return ok({ ok: true, file: job.file, url: job.url, ...(job.result as object) });
   });

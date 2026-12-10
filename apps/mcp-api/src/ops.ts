@@ -5,6 +5,7 @@ import { createWriteStream, existsSync } from "node:fs";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { z } from "zod";
 import type { Readable } from "node:stream";
 import {
   ProjectManifest, applyRoughCut, allClips, projectEndFrame, rebuildCaptions,
@@ -14,13 +15,16 @@ import {
   HF_BIN_PATH, HF_ENV, check, patchElement, snapshotShot, stylePackCss, stylePackOf, writeProject, type ElementPatch,
 } from "@editor/hyperframes-bridge";
 import { exportFilm, type ExportProgress } from "@editor/hyperframes-bridge/export";
-import { ART_GROUPS, ART_STYLES, BLUEPRINTS, CARTRIDGES, STYLE_PACKS, VIDEO_TYPES, artStyle, videoType, cartridgeCatalog, cartridgeDefaults } from "@editor/cartridges";
+import { ART_GROUPS, ART_STYLES, BLUEPRINTS, CARTRIDGES, GRAPHICS_FONTS, LOOKS, MOTIONS, STYLE_PACKS, VIDEO_TYPES, artStyle, videoType, cartridgeCatalog, cartridgeDefaults, isGraphic } from "@editor/cartridges";
 import { BUILTIN_SFX, SOUND_PALETTES } from "@editor/sound-engine";
-import { detectSilences, fillerRanges, keepRanges, makeProxy, parseTranscript, peaks, probe, transcribe } from "@editor/ingest";
+import { detectBeats, detectSilences, fillerRanges, keepRanges, makeProxy, parseTranscript, peaks, probe, speak, transcribe } from "@editor/ingest";
 import {
   HOME, buildDir, cacheDir, events, exists, exportsDir, listProjects, load, loadVersion, mediaDir, projectDir,
   readStacks, save, withProject, writeStacks,
 } from "./store.ts";
+import { findMoments } from "./agents.ts";
+
+const Hex = z.string().regex(/^#[0-9a-f]{6}$/i, "a colour like #3f7fd6");
 
 export class Conflict extends Error { status = 409; }
 export class NotFound extends Error { status = 404; }
@@ -92,6 +96,7 @@ export function catalog() {
     soundPalettes: Object.fromEntries(Object.entries(SOUND_PALETTES).map(([k, v]) => [k, { title: v.title, tags: Object.keys(v.sfx) }])),
     builtinSfx: Object.fromEntries(Object.entries(BUILTIN_SFX).map(([k, v]) => [k, v.title])),
     cartridges: cartridgeCatalog(),
+    graphics: { looks: LOOKS, motions: MOTIONS, fonts: GRAPHICS_FONTS },
   };
 }
 
@@ -111,6 +116,7 @@ export async function createProject(a: { projectId: string; blueprint?: keyof ty
       fps: a.fps ?? bp.fps, width: a.width ?? bp.width, height: a.height ?? bp.height,
       blueprint: a.blueprint ?? "documentary", stylePackId: "active", soundPaletteId: a.soundPalette ?? "subtle",
       ...(artStyle(packId) ? { artStyleId: packId } : {}),
+      ...(artStyle(packId)?.graphics ? { graphics: artStyle(packId)!.graphics } : {}),
       ...(a.videoType ? { videoType: a.videoType } : {}),
       ...(a.topic || a.script || a.reference ? { brief: { topic: a.topic ?? "", script: a.script ?? "", ...(a.reference ? { reference: a.reference } : {}) } } : {}),
     },
@@ -204,12 +210,13 @@ export function ingest(id: string, assetId: string, path: string, kind: "video" 
       emit("running", { step: "proxy" });
       proxyPath = await makeProxy(path, join(dir, "proxy", `${assetId}.mp4`)).catch(() => undefined);
     }
+    const beats = kind === "audio" ? await detectBeats(path) : null;
     emit("running", { step: "transcript" });
     const transcript = process.env.EDIGATOR_NO_TRANSCRIBE === "1" ? null : await transcribe(path, HF_BIN_PATH, HF_ENV);
     await mutate(id, (p) => {
       const a = p.assets[assetId];
       if (!a || a.path !== path) return; // replaced or removed meanwhile
-      Object.assign(a, { peaksPath: existsSync(peaksPath) ? peaksPath : undefined, silences, proxyPath, ...(transcript ? { transcript } : {}) });
+      Object.assign(a, { peaksPath: existsSync(peaksPath) ? peaksPath : undefined, silences, proxyPath, ...(beats ? { beats } : {}), ...(transcript ? { transcript } : {}) });
       if (transcript) rebuildCaptions(p);
     }, { record: false, by: "ingest" });
     emit("done", { transcriptWords: transcript?.length ?? 0 });
@@ -266,9 +273,17 @@ export async function addMediaClip(id: string, a: { track: "video" | "audio"; cl
   }, o);
 }
 
-export async function updateClip(id: string, clipId: string, ch: { startFrame?: number; durationFrames?: number; mediaStartFrame?: number; volume?: number; hasAudio?: boolean; role?: "voice" | "music" | "sfx"; props?: Record<string, unknown>; sfxHooks?: ShotClip["sfxHooks"] }, o: MutateOpts = {}) {
+export async function updateClip(id: string, clipId: string, ch: { startFrame?: number; durationFrames?: number; mediaStartFrame?: number; volume?: number; hasAudio?: boolean; role?: "voice" | "music" | "sfx"; props?: Record<string, unknown>; sfxHooks?: ShotClip["sfxHooks"]; zoom?: { scale: number; x?: number; y?: number; move?: "hold" | "slow" } | null; crop?: { x: number; x2?: number } | null }, o: MutateOpts = {}) {
   return mutate(id, (p) => {
     const { track, clip } = findClip(p, clipId);
+    if (ch.crop !== undefined) {
+      if (track !== "video") throw new Error(`${clipId} is not footage: only clips on the video track can be cropped`);
+      if (ch.crop === null) delete clip.crop; else clip.crop = ch.crop;
+    }
+    if (ch.zoom !== undefined) {
+      if (track !== "video") throw new Error(`${clipId} is not footage: only clips on the video track can zoom`);
+      if (ch.zoom === null) delete clip.zoom; else clip.zoom = ch.zoom; // validated by the schema on save
+    }
     for (const k of ["startFrame", "durationFrames", "mediaStartFrame", "volume", "hasAudio", "role", "sfxHooks"] as const) {
       if (ch[k] !== undefined) clip[k] = ch[k];
     }
@@ -278,6 +293,95 @@ export async function updateClip(id: string, clipId: string, ch: { startFrame?: 
     }
     if (track === "video") rebuildCaptions(p);
   }, o);
+}
+
+/**
+ * Cut footage to the beat of a music track. Each cut is `beats` beats long, laid back to back from frame 0;
+ * the music starts at `musicStartSec` (moved to the next beat) so its beats land on the cuts. Returns the project.
+ * Frame positions come from the beat count, not from rounding each cut, so they never drift off the grid.
+ */
+export async function beatEdit(id: string, a: {
+  musicAssetId: string; musicStartSec?: number; replace?: boolean; musicVolume?: number;
+  cuts: { assetId: string; startSec: number; beats: number; crop?: { x: number; x2?: number }; zoom?: { scale: number; x?: number; y?: number; move?: "hold" | "slow" } }[];
+}, o: MutateOpts = {}) {
+  return mutate(id, (p) => {
+    const music = p.assets[a.musicAssetId];
+    if (!music || music.kind !== "audio") throw new NotFound(`no audio asset ${a.musicAssetId}`);
+    if (!music.beats) throw new Error(`${a.musicAssetId} has no beat grid yet: wait for its import to finish`);
+    const { fps } = p.config;
+    const beat = 60 / music.beats.bpm;
+    const first = music.beats.offsetSec + Math.ceil(((a.musicStartSec ?? 0) - music.beats.offsetSec) / beat - 1e-6) * beat;
+    const base = p.tracks.video.length && !a.replace ? Math.max(...p.tracks.video.map((c) => c.startFrame + c.durationFrames)) : 0;
+    if (a.replace) p.tracks.video = [];
+    let beats = 0;
+    a.cuts.forEach((cut, i) => {
+      const asset = p.assets[cut.assetId];
+      if (!asset || asset.kind !== "video") throw new NotFound(`no video asset ${cut.assetId}`);
+      const start = base + Math.round(beats * beat * fps);
+      beats += cut.beats;
+      const end = base + Math.round(beats * beat * fps);
+      const clip = { id: `beat-${i + 1}`, assetId: cut.assetId, startFrame: start, durationFrames: end - start, mediaStartFrame: Math.round(cut.startSec * fps), hasAudio: false, ...(cut.crop ? { crop: cut.crop } : {}), ...(cut.zoom ? { zoom: { x: 0.5, y: 0.4, move: "hold" as const, ...cut.zoom } } : {}) };
+      p.tracks.video = [...p.tracks.video.filter((c) => c.id !== clip.id), clip];
+    });
+    const total = Math.round(beats * beat * fps);
+    p.tracks.audio = [...p.tracks.audio.filter((c) => c.id !== "beat-music"), { id: "beat-music", assetId: a.musicAssetId, startFrame: base, durationFrames: total, mediaStartFrame: Math.round(first * fps), volume: a.musicVolume ?? 1, role: "music" as const }];
+    rebuildCaptions(p);
+  }, o);
+}
+
+/** What the narrator says, from a script: the NARRATOR blocks of a written script, or else each paragraph. */
+export function narrationOf(script: string): string[] {
+  const blocks = /^NARRATOR\s*$/m.test(script)
+    ? [...script.matchAll(/^NARRATOR\s*\n([\s\S]*?)(?=\n\s*\n|\n\[|\n#|(?![\s\S]))/gm)].map((m) => m[1])
+    : script.split(/\n\s*\n/);
+  return blocks.map((b) => b.replace(/\s*\n\s*/g, " ").trim()).filter(Boolean);
+}
+
+/** A voice for the film from its script, made on this computer (Kokoro; no keys). Lands on the audio track as the voice. */
+export async function makeVoiceover(id: string, a: { script: string; voice?: string; speed?: number; gapSec?: number }, by?: string) {
+  await load(id);
+  const lines = narrationOf(a.script);
+  if (!lines.length) throw new Error("The script has nothing to say.");
+  await mkdir(mediaDir(id), { recursive: true });
+  const assetId = `voiceover-${randomUUID().slice(0, 6)}`;
+  const path = join(mediaDir(id), `${assetId}.wav`);
+  const made = await speak(lines, path, { voice: a.voice, speed: a.speed, gapSec: a.gapSec });
+  if (!made) throw new Error("The local voice isn't installed. It needs Python with kokoro-onnx and the Kokoro model (see EDIGATOR_KOKORO).");
+  const asset = await addAsset(id, { assetId, path }, by);
+  await ingested(id, assetId);
+  const q = await addMediaClip(id, { track: "audio", clipId: assetId, assetId, startFrame: 0, role: "voice" }, { by });
+  return { assetId, durationSec: made.durationSec, lines: lines.length, words: q.assets[assetId]?.transcript?.length ?? 0, version: q.version };
+}
+
+/** Clipping: find the best moments of a long video and make one vertical short project for each. Nothing is rendered yet. */
+export async function makeShorts(id: string, a: { assetId?: string; count?: number; minSec?: number; maxSec?: number; stylePack?: string } = {}, by?: string) {
+  let p = await load(id);
+  const asset = a.assetId ? p.assets[a.assetId] : Object.values(p.assets).find((x) => x.kind === "video" && x.hasAudio);
+  if (!asset || asset.kind !== "video") throw new NotFound(a.assetId ? `no video ${a.assetId}` : "Upload a long video first.");
+  await ingested(id, asset.id);
+  if (!(await load(id)).assets[asset.id]?.transcript) {
+    const t = process.env.EDIGATOR_NO_TRANSCRIBE === "1" ? null : await transcribe(asset.path, HF_BIN_PATH, HF_ENV);
+    if (t) await importTranscript(id, asset.id, t, { record: false, by });
+  }
+  p = await load(id);
+  const words = p.assets[asset.id].transcript;
+  if (!words?.length) throw new Error("No speech was found. Clipping needs a video of someone talking in English.");
+  const moments = findMoments(words, a);
+  if (!moments.length) throw new Error("No good moments found. The video may be too short, or the talk too slow.");
+  const wide = (asset.width ?? 0) > (asset.height ?? 0);
+  const shorts = [];
+  for (let n = 1; shorts.length < moments.length; n++) {
+    const m = moments[shorts.length], pid = `${id}-clip-${n}`;
+    if (await exists(pid)) continue;
+    const q = await createProject({ projectId: pid, blueprint: "short", stylePack: a.stylePack ?? "creator-glass", soundPalette: "none" }, by);
+    await addAsset(pid, { assetId: asset.id, path: asset.path }, by);
+    await importTranscript(pid, asset.id, words, { record: false, by });
+    await addMediaClip(pid, { track: "video", clipId: "clip-1", assetId: asset.id, startFrame: 0, mediaStartFrame: Math.round(m.start * q.config.fps), durationFrames: Math.round((m.end - m.start) * q.config.fps) }, { record: false, by });
+    // shortcut: centred crop, which suits a talking head in the middle; follow the speaker when it doesn't
+    if (wide) await updateClip(pid, "clip-1", { crop: { x: 0.5 } }, { record: false, by });
+    shorts.push({ projectId: pid, startSec: +m.start.toFixed(1), endSec: +m.end.toFixed(1), score: m.score, hook: m.hook });
+  }
+  return { shorts };
 }
 
 export async function splitClip(id: string, clipId: string, atFrame: number, o: MutateOpts = {}) {
@@ -398,13 +502,35 @@ export async function setStyle(id: string, a: { artStyle?: string; stylePack?: s
   if (a.artStyle) a = { ...a, stylePack: a.artStyle };
   if (a.stylePack && !STYLE_PACKS[a.stylePack]) throw new Error(`unknown style pack "${a.stylePack}". Available: ${Object.keys(STYLE_PACKS).join(", ")}`);
   if (a.soundPalette && !SOUND_PALETTES[a.soundPalette]) throw new Error(`unknown sound palette "${a.soundPalette}". Available: ${Object.keys(SOUND_PALETTES).join(", ")}`);
+  return mutate(id, (p) => applyStyle(p, a), o);
+}
+
+/** The style change itself, for edits that do more than one thing at once. */
+export function applyStyle(p: ProjectManifest, a: { stylePack?: string; tokens?: Record<string, string>; soundPalette?: string }) {
+  const active = stylePackOf(p) ?? { id: "active", tokens: {} };
+  const tokens = { ...(a.stylePack ? STYLE_PACKS[a.stylePack].tokens : active.tokens), ...(a.tokens ?? {}) };
+  p.stylePacks = [...p.stylePacks.filter((s) => s.id !== p.config.stylePackId), { id: p.config.stylePackId, tokens }];
+  if (a.soundPalette) p.config.soundPaletteId = a.soundPalette;
+  // picking a basic look drops the art style; picking an art style records it for agents and the gallery
+  if (a.stylePack) { if (artStyle(a.stylePack)) p.config.artStyleId = a.stylePack; else delete p.config.artStyleId; }
+  const st = a.stylePack ? artStyle(a.stylePack) : undefined;
+  if (st?.graphics) p.config.graphics = { ...st.graphics };
+  // YouTube graphics redraw themselves in the new look, so they never need a rebuild
+  if (st) for (const c of p.tracks.animation) if (isGraphic(c.cartridgeId)) { c.styleId = st.id; Object.assign(c.props ?? {}, st.graphics ? { look: "project", motion: "project" } : {}); }
+}
+
+/** The look and animation of every YouTube graphic, plus colours and font. A new look or motion replaces single-shot overrides. */
+export const GraphicsPatch = z.object({
+  look: z.enum(LOOKS).optional(), motion: z.enum(MOTIONS).optional(), speed: z.number().min(0.5).max(2).optional(),
+  accent: Hex.optional(), background: Hex.optional(), text: Hex.optional(), font: z.enum(GRAPHICS_FONTS).optional(),
+});
+export async function setGraphics(id: string, input: z.input<typeof GraphicsPatch>, o: MutateOpts = {}) {
+  const { look, motion, speed, accent, background, text, font } = GraphicsPatch.parse(input);
   return mutate(id, (p) => {
-    const active = stylePackOf(p) ?? { id: "active", tokens: {} };
-    const tokens = { ...(a.stylePack ? STYLE_PACKS[a.stylePack].tokens : active.tokens), ...(a.tokens ?? {}) };
+    p.config.graphics = { ...p.config.graphics, ...(look && { look }), ...(motion && { motion }), ...(speed && { speed }) };
+    for (const c of p.tracks.animation) if (isGraphic(c.cartridgeId)) Object.assign(c.props ?? {}, look && { look: "project" }, motion && { motion: "project" });
+    const tokens = { ...stylePackOf(p)?.tokens, ...(accent && { "color-accent": accent }), ...(background && { "color-bg": background }), ...(text && { "color-fg": text }), ...(font && { "font-body": font, "font-display": font }) };
     p.stylePacks = [...p.stylePacks.filter((s) => s.id !== p.config.stylePackId), { id: p.config.stylePackId, tokens }];
-    if (a.soundPalette) p.config.soundPaletteId = a.soundPalette;
-    // picking a basic look drops the art style; picking an art style records it for agents and the gallery
-    if (a.stylePack) { if (artStyle(a.stylePack)) p.config.artStyleId = a.stylePack; else delete p.config.artStyleId; }
   }, o);
 }
 
@@ -442,7 +568,7 @@ export const getJob = (jobId: string) => jobs.get(jobId);
 export const projectJobs = (id: string) => [...jobs.values()].filter((j) => j.projectId === id);
 
 /** Start an export in the background; resolves when it finishes (await it, or follow its events). */
-export function startExport(id: string, a: { name?: string } = {}): { job: Job; done: Promise<Job> } {
+export function startExport(id: string, a: { name?: string; finish?: { maxHeight?: number; watermark?: string } } = {}): { job: Job; done: Promise<Job> } {
   const job: Job = { id: `export-${randomUUID().slice(0, 8)}`, projectId: id, kind: "export", state: "queued" };
   jobs.set(job.id, job);
   const emit = () => events.emit("job", { ...job });
@@ -455,6 +581,7 @@ export function startExport(id: string, a: { name?: string } = {}): { job: Job; 
       cacheDir: cacheDir(id),
       elevenLabs: key ? { apiKey: key } : undefined,
       onProgress: (pr) => { job.progress = pr; emit(); },
+      finish: a.finish,
     });
     Object.assign(job, { state: "done", file, url: `/files/${id}/exports/${name}`, result: r });
     emit();

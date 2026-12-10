@@ -2,7 +2,7 @@
 // and an event bus the web editor listens to. Writes to a project run one at a time.
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { ProjectManifest } from "@editor/schema";
 
@@ -67,14 +67,14 @@ export async function writeStacks(id: string, s: Stacks) {
 
 export async function listProjects() {
   await mkdir(HOME, { recursive: true });
-  const out: { id: string; version: number; blueprint: string; updated: number }[] = [];
+  const out: { id: string; version: number; blueprint: string; updated: number; artStyleId?: string; videoType?: string; width?: number; height?: number }[] = [];
   for (const d of await readdir(HOME, { withFileTypes: true })) {
     if (!d.isDirectory() || !ID.test(d.name)) continue;
     try {
       const raw = await readFile(join(HOME, d.name, "project.json"), "utf8");
       const p = JSON.parse(raw);
       const { mtimeMs } = await stat(join(HOME, d.name, "project.json"));
-      out.push({ id: p.id, version: p.version, blueprint: p.config?.blueprint, updated: mtimeMs });
+      out.push({ id: p.id, version: p.version, blueprint: p.config?.blueprint, updated: mtimeMs, artStyleId: p.config?.artStyleId, videoType: p.config?.videoType, width: p.config?.width, height: p.config?.height });
     } catch { /* not a project folder */ }
   }
   return out.sort((a, b) => b.updated - a.updated);
@@ -86,4 +86,12 @@ export function withProject<T>(id: string, fn: () => Promise<T>): Promise<T> {
   const next = (queues.get(id) ?? Promise.resolve()).catch(() => {}).then(fn);
   queues.set(id, next);
   return next;
+}
+
+/** Delete a project folder for good (after the queue drains, so no write lands in a deleted folder). */
+export function removeProject(id: string) {
+  return withProject(id, async () => {
+    await rm(projectDir(id), { recursive: true, force: true });
+    events.emit("project", { id, version: -1, by: "deleted" });
+  });
 }

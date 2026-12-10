@@ -3,6 +3,10 @@ import { Router, type Request, type Response, type NextFunction } from "express"
 import { relative } from "node:path";
 import { ZodError } from "zod";
 import { ART_STYLES, LIBRARY_ENHANCE, LIBRARY_GENERAL, LIBRARY_SOURCE, artStyle, recommendArtStyles, styleLibrary, videoType } from "@editor/cartridges";
+import * as access from "./access.ts";
+import * as accounts from "./accounts.ts";
+import * as auto from "./autopilot.ts";
+import type { Brain } from "./agents.ts";
 import * as ops from "./ops.ts";
 import { HOME, events, projectDir, readStacks } from "./store.ts";
 
@@ -14,30 +18,48 @@ const ver = (req: Request) => {
   return v === undefined || v === null || v === "" ? undefined : Number(v);
 };
 const id = (req: Request) => { projectDir(String(req.params.id)); return String(req.params.id); }; // validates the id
+const signedIn = (res: Response) => { const u = who(res); if (!u) throw new accounts.AuthError("sign in first"); return u; };
 const fileUrl = (path: string) => `/files/${relative(HOME, path).split("/").map(encodeURIComponent).join("/")}`;
 
-export function apiRouter(): Router {
+const who = (res: Response): access.Who => res.locals.who ?? null;
+
+export function apiRouter(brain: () => Promise<Brain | null> = async () => null): Router {
   const r = Router();
+  // every /projects/:id route: the project must be yours (404 otherwise)
+  r.param("id", (_req, res, next, pid) => { try { access.assertOwns(who(res), String(pid)); next(); } catch (e) { next(e); } });
+
+  r.get("/me", wrap(async (_req, res) => {
+    const u = who(res);
+    return { accounts: access.accountsOn(), user: u, usage: u ? accounts.usage(u) : null, plans: accounts.PLANS };
+  }));
+  r.get("/keys", wrap(async (_req, res) => accounts.listKeys(signedIn(res).id)));
+  r.post("/keys", wrap(async (req, res) => accounts.createKey(signedIn(res).id, req.body?.name)));
+  r.delete("/keys/:keyId", wrap(async (req, res) => {
+    if (!accounts.revokeKey(signedIn(res).id, String(req.params.keyId))) throw new ops.NotFound("no such key");
+    return { ok: true };
+  }));
 
   r.get("/catalog", wrap(async () => ops.catalog()));
   r.post("/art-styles/recommend", wrap(async (req) => recommendArtStyles({ topic: String(req.body?.topic ?? ""), format: req.body?.format === "wide" ? "wide" : req.body?.format === "vertical" ? "vertical" : undefined, n: Math.min(8, Math.max(1, Number(req.body?.n) || 3)), prefer: videoType(String(req.body?.videoType ?? ""))?.styles })));
   r.post("/projects/:id/brief", wrap(async (req) => ops.setBrief(id(req), req.body ?? {}, { expectedVersion: ver(req), by })));
   // one sample film per style, for galleries (the landing page's style wall)
   r.get("/art-styles/films", wrap(async () => Object.fromEntries(ART_STYLES.map((st) => [st.id, styleLibrary(st.id).films.find((f) => f.video)?.video ?? null]))));
-  r.get("/art-styles/:id/library", wrap(async (req) => {
-    if (!artStyle(String(req.params.id))) throw new ops.NotFound("unknown art style");
-    return { source: LIBRARY_SOURCE, ...styleLibrary(String(req.params.id)), general: LIBRARY_GENERAL, enhance: LIBRARY_ENHANCE };
+  r.get("/art-styles/:styleId/library", wrap(async (req) => { // not :id, which means a project (ownership check above)
+    if (!artStyle(String(req.params.styleId))) throw new ops.NotFound("unknown art style");
+    return { source: LIBRARY_SOURCE, ...styleLibrary(String(req.params.styleId)), general: LIBRARY_GENERAL, enhance: LIBRARY_ENHANCE };
   }));
-  r.get("/projects", wrap(async () => ops.listProjects()));
-  r.post("/projects", wrap(async (req) => ops.createProject(req.body, by)));
+  r.get("/projects", wrap(async (_req, res) => access.listFor(who(res))));
+  r.post("/projects", wrap(async (req, res) => access.createFor(who(res), req.body, by)));
 
+  r.delete("/projects/:id", wrap(async (req, res) => { await access.deleteFor(who(res), id(req)); return { ok: true }; }));
+  r.post("/me/delete", wrap(async (req, res) => { await access.closeAccount(signedIn(res), req.body?.password); res.clearCookie("edg_session", { path: "/" }); return { ok: true }; }));
   r.get("/projects/:id", wrap(async (req) => {
     const p = await ops.getProject(id(req));
     const s = await readStacks(p.id);
     const assets = Object.fromEntries(Object.entries(p.assets).map(([k, a]) => [k, {
       ...a, url: fileUrl(a.path), proxyUrl: a.proxyPath ? fileUrl(a.proxyPath) : undefined, peaksUrl: a.peaksPath ? fileUrl(a.peaksPath) : undefined,
     }]));
-    return { project: { ...p, assets }, previewUrl: `/files/${p.id}/hf/index.html`, canUndo: s.undo.length > 0, canRedo: s.redo.length > 0, jobs: ops.projectJobs(p.id) };
+    return { project: { ...p, assets }, title: accounts.projectTitles([p.id])[p.id] ?? p.id, previewUrl: `/files/${p.id}/hf/index.html`, canUndo: s.undo.length > 0, canRedo: s.redo.length > 0, jobs: ops.projectJobs(p.id) };
   }));
 
   r.get("/projects/:id/events", (req, res) => {
@@ -65,6 +87,7 @@ export function apiRouter(): Router {
   r.patch("/projects/:id/clips/:clipId", wrap(async (req) => ops.updateClip(id(req), String(req.params.clipId), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/clips/:clipId/split", wrap(async (req) => ops.splitClip(id(req), String(req.params.clipId), Number(req.body.atFrame), { expectedVersion: ver(req), by })));
   r.delete("/projects/:id/clips/:clipId", wrap(async (req) => ops.removeClip(id(req), String(req.params.clipId), { expectedVersion: ver(req), by })));
+  r.post("/projects/:id/beat-edit", wrap(async (req) => ops.beatEdit(id(req), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/clips/:clipId/rough-cut", wrap(async (req) => ops.roughCut(id(req), String(req.params.clipId), req.body ?? {}, { expectedVersion: ver(req), by })));
 
   r.post("/projects/:id/shots/cartridge", wrap(async (req) => ops.insertCartridge(id(req), req.body, { expectedVersion: ver(req), by })));
@@ -80,15 +103,29 @@ export function apiRouter(): Router {
   r.post("/projects/:id/captions", wrap(async (req) => ops.setCaptions(id(req), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/transcript/:assetId", wrap(async (req) => ops.importTranscript(id(req), String(req.params.assetId), req.body.words, { by })));
   r.post("/projects/:id/style", wrap(async (req) => ops.setStyle(id(req), req.body, { expectedVersion: ver(req), by })));
+  r.post("/projects/:id/graphics", wrap(async (req) => ops.setGraphics(id(req), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/chapters", wrap(async (req) => ops.setChapters(id(req), req.body.chapters, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/undo", wrap(async (req) => ops.undo(id(req), by)));
   r.post("/projects/:id/redo", wrap(async (req) => ops.redo(id(req), by)));
   r.post("/projects/:id/check", wrap(async (req) => ops.checkProject(id(req))));
 
-  r.post("/projects/:id/export", wrap(async (req) => ops.startExport(id(req), { name: req.body?.name }).job));
-  r.get("/jobs/:jobId", wrap(async (req) => {
+  r.post("/projects/:id/export", wrap(async (req, res) => access.exportFor(who(res), id(req), req.body?.name).job));
+  r.post("/projects/:id/auto", wrap(async (req, res) =>
+    (await auto.startAuto(id(req), req.body, { who: who(res), brain: req.body?.useAi === true ? await brain() : null })).run));
+  r.get("/projects/:id/auto", wrap(async (req) => ({ run: auto.latestRun(id(req)) })));
+  r.post("/projects/:id/shorts", wrap(async (req, res) => {
+    const out = await ops.makeShorts(id(req), req.body ?? {}, by);
+    // each short gets the Auto edit (pauses, fillers, captions); runs go one at a time
+    if (req.body?.autoEdit !== false) for (const s of out.shorts) await auto.startAuto(s.projectId, { pace: "fast", graphics: false }, { who: who(res) });
+    return out;
+  }));
+  r.post("/projects/:id/voiceover", wrap(async (req) => ops.makeVoiceover(id(req), req.body ?? {}, by)));
+  r.get("/pipeline", wrap(async () => { if (access.accountsOn()) throw new ops.NotFound("not found"); return auto.stats(); })); // the local owner's view of every run
+
+  r.get("/jobs/:jobId", wrap(async (req, res) => {
     const j = ops.getJob(String(req.params.jobId));
     if (!j) throw new ops.NotFound("no such job");
+    access.assertOwns(who(res), j.projectId);
     return j;
   }));
 

@@ -1,8 +1,11 @@
 // Ingest: facts about a media file, a 720p proxy for smooth preview, waveform peaks,
 // silences, and (when a local speech model is installed) a word-level transcript.
 import { execFile } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Transcript } from "@editor/schema";
 
@@ -96,16 +99,47 @@ export function keepRanges(durationSec: number, silences: Range[], opts: { minSi
 }
 
 /**
- * Word timings from a local speech model through the HyperFrames CLI (Parakeet or whisper.cpp).
- * Returns null when no local model is installed. Never uses the paid HeyGen engine.
+ * Word timings from a local speech model: the HyperFrames CLI's (Parakeet or whisper.cpp), else faster-whisper.
+ * Returns null when no local model is installed or nobody speaks. Never uses the paid HeyGen engine.
  */
 export async function transcribe(src: string, hfBin: string, env: NodeJS.ProcessEnv): Promise<Transcript | null> {
   try {
     const { stdout } = await run(hfBin, ["transcribe", src, "--engine", "auto", "--no-runtime-install", "--optional", "--json"], { env, maxBuffer: 64 << 20, timeout: 30 * 60_000 });
+    const t = parseTranscript(JSON.parse(stdout));
+    if (t) return t;
+  } catch { /* not installed: try faster-whisper */ }
+  // a Python with faster-whisper: EDIGATOR_PYTHON, or the one the faceless-shorts skill installs
+  const python = process.env.EDIGATOR_PYTHON ?? join(homedir(), ".faceless-shorts/venv/bin/python");
+  if (!existsSync(python)) return null;
+  try {
+    const { stdout } = await run(python, [fileURLToPath(new URL("./whisper.py", import.meta.url)), src, process.env.EDIGATOR_WHISPER_MODEL ?? "small.en"], { maxBuffer: 64 << 20, timeout: 60 * 60_000 });
     return parseTranscript(JSON.parse(stdout));
-  } catch {
+  } catch (e) {
+    console.error(`transcription failed: ${e instanceof Error ? e.message.slice(-400) : e}`);
     return null;
   }
+}
+
+/** Tempo and beat phase of a music file (local, numpy only), or null when it can't be found. */
+export async function detectBeats(src: string): Promise<{ bpm: number; offsetSec: number } | null> {
+  const python = process.env.EDIGATOR_PYTHON ?? join(homedir(), ".faceless-shorts/venv/bin/python");
+  if (!existsSync(python)) return null;
+  try {
+    const { stdout } = await run(python, [fileURLToPath(new URL("./beats.py", import.meta.url)), src], { timeout: 5 * 60_000 });
+    return JSON.parse(stdout);
+  } catch { return null; }
+}
+
+/** Speak lines with the local Kokoro voice into a WAV. null when the model or Python isn't installed. */
+export async function speak(lines: string[], out: string, o: { voice?: string; speed?: number; gapSec?: number } = {}): Promise<{ durationSec: number } | null> {
+  const python = process.env.EDIGATOR_PYTHON ?? join(homedir(), ".faceless-shorts/venv/bin/python");
+  if (!existsSync(python)) return null;
+  const spec = `${out}.json`;
+  await writeFile(spec, JSON.stringify({ lines, ...o }));
+  try {
+    const { stdout } = await run(python, [fileURLToPath(new URL("./speak.py", import.meta.url)), spec, out], { maxBuffer: 8 << 20, timeout: 30 * 60_000 });
+    return JSON.parse(stdout);
+  } catch { return null; } finally { await rm(spec, { force: true }); }
 }
 
 /** Accept the shapes transcripts come in: {words:[…]}, {segments:[{words}]}, or a bare array. */

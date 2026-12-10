@@ -34,7 +34,7 @@ test("web editor flow over REST: upload, rough cut, captions, cartridge, inspect
       "-filter_complex", "[1:a][2:a][3:a]concat=n=3:v=0:a=1,volume=6[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", talk]);
 
     const cat = await api("GET", "/catalog");
-    assert.equal(cat.cartridges.length, 8);
+    assert.equal(cat.cartridges.length, 33);
     assert.ok(cat.stylePacks["vox-paper"]);
 
     const created = await api("POST", "/projects", { projectId: "film", blueprint: "documentary", stylePack: "noir-doc", soundPalette: "subtle", width: 640, height: 360 });
@@ -177,4 +177,24 @@ test("with a token: everything needs it; the browser gets it as a cookie", async
     http.close();
   }
   assert.throws(() => createApp({ host: "0.0.0.0" }), /EDIGATOR_TOKEN/);
+});
+
+test("beat_edit lays cuts on the music's beat grid and fills a vertical frame", async () => {
+  const ops = await import("./ops.ts"); const { mutate } = ops;
+  const id = `beat-${Date.now().toString(36)}`;
+  await ops.createProject({ projectId: id, width: 1080, height: 1920, fps: 30 }, "test");
+  const dir = mkdtempSync(join(tmpdir(), "beat-")); // stand-in files: the edit only needs the paths to exist
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(join(dir, "a.mp4"), "x"); writeFileSync(join(dir, "s.wav"), "x");
+  await mutate(id, (p) => {
+    p.assets.clipa = { id: "clipa", kind: "video", path: join(dir, "a.mp4"), durationSec: 60 };
+    p.assets.song = { id: "song", kind: "audio", path: join(dir, "s.wav"), durationSec: 90, beats: { bpm: 120, offsetSec: 0.1 } };
+  });
+  const p = await ops.beatEdit(id, { musicAssetId: "song", musicStartSec: 10, cuts: [{ assetId: "clipa", startSec: 5, beats: 2, crop: { x: 0.3 } }, { assetId: "clipa", startSec: 9, beats: 3 }] });
+  assert.deepEqual(p.tracks.video.map((c) => [c.startFrame, c.durationFrames]), [[0, 30], [30, 45]]); // a beat is 0.5 s = 15 frames
+  assert.equal(p.tracks.video[0].crop?.x, 0.3);
+  const m = p.tracks.audio[0];
+  assert.equal(m.role, "music");
+  assert.equal(m.mediaStartFrame, Math.round(10.1 * 30)); // the next beat at or after 10 s
+  await assert.rejects(ops.beatEdit(id, { musicAssetId: "clipa", cuts: [] }), /no audio asset/);
 });

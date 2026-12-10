@@ -3,6 +3,7 @@
 import { Timeline } from "/timeline.js";
 import { artboard, styleDetails, styleGallery } from "/styles-gallery.js";
 import { aiEditor } from "/ai-editor.js";
+import { HELP, parseCommand } from "/graphics-chat.js";
 
 // ---- tiny helpers -----------------------------------------------------------------------------------
 
@@ -60,60 +61,369 @@ const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = se
 let catalog = null;
 const getCatalog = async () => (catalog ??= await api("GET", "/catalog"));
 
+// ---- icons (inline SVG, stroke = currentColor) -------------------------------------------------------
+
+const ICONS = {
+  back: "M15 5l-7 7 7 7", undo: "M9 6L4 11l5 5M4.5 11H15a5 5 0 010 10h-4", redo: "M15 6l5 5-5 5M19.5 11H9a5 5 0 000 10h4",
+  play: "M7 4.5v15l12-7.5z", pause: "M8 5v14M16 5v14", prev: "M18 6l-8 6 8 6zM6 6v12", next: "M6 6l8 6-8 6zM18 6v12",
+  split: "M6 4v16M18 4v16M6 12h12", trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13", plus: "M12 5v14M5 12h14",
+  spark: "M12 3l2 5.5L19.5 10 14 12l-2 5.5L10 12l-5.5-2L10 8.5z", grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  palette: "M12 3a9 9 0 100 18c1.5 0 2-1 2-2s-1-1.5-1-2.5 1-1.5 2-1.5h2a4 4 0 004-4c0-4.5-4-8-9-8zM7.5 11h.01M10 7h.01M15 7h.01",
+  settings: "M12 9a3 3 0 100 6 3 3 0 000-6zM4 12h2M18 12h2M12 4v2M12 18v2M6.3 6.3l1.4 1.4M16.3 16.3l1.4 1.4M6.3 17.7l1.4-1.4M16.3 7.7l1.4-1.4",
+  plug: "M9 3v5M15 3v5M7 8h10v3a5 5 0 01-10 0zM12 16v5", logout: "M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10",
+  search: "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4", check: "M5 12l5 5 9-10", download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  target: "M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 100 6 3 3 0 000-6z", key: "M8 14a4 4 0 110-8 4 4 0 010 8zM11.5 10H21M18 10v3M21 10v2",
+  film: "M4 5h16v14H4zM8 5v14M16 5v14M4 9h4M4 15h4M16 9h4M16 15h4",
+};
+function icon(name, size = 18) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", ICONS[name]);
+  if (name === "play") path.setAttribute("fill", "currentColor");
+  svg.append(path);
+  return svg;
+}
+
+const slug = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+/, "").replace(/-+$/, "").slice(0, 36) || "video";
+const ago = (t) => {
+  const s = (Date.now() - t) / 1000;
+  return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : s < 172800 ? "yesterday" : new Date(t).toLocaleDateString();
+};
+
 // ---- routing ----------------------------------------------------------------------------------------
 
+/** accounts: hosted mode with sign-up; user: who is signed in (null locally). */
+const session = { accounts: false, user: null };
 let teardown = () => {};
 async function route() {
   if ($("#modal").open) $("#modal").close(); // a dialog belongs to the page it was opened on
   teardown();
   teardown = () => {};
+  // the landing page's idea box sends ?idea=…: keep it until the wizard can use it (even across sign-up)
+  const url = new URL(location.href);
+  const idea = url.searchParams.get("idea");
+  if (idea !== null) {
+    if (idea.trim()) sessionStorage.setItem("edg_idea", idea.trim().slice(0, 300));
+    history.replaceState(null, "", `${url.pathname}${location.hash || "#/"}`);
+  }
   const s = await api("GET", "/session").catch(() => ({ ok: true }));
-  if (!s.ok) return loginView();
-  const m = location.hash.match(/^#\/p\/([a-z][a-z0-9-]*)/);
+  Object.assign(session, { accounts: !!s.accounts, user: s.user ?? null });
+  const h = location.hash;
+  if (!s.ok) return s.accounts ? authView(h.startsWith("#/login") ? "login" : "signup") : loginView();
+  if (h.startsWith("#/login") || h.startsWith("#/signup")) return location.replace("#/");
+  const m = h.match(/^#\/p\/([a-z][a-z0-9-]*)/);
   if (m) return editorView(m[1]);
-  const sm = location.hash.match(/^#\/style\/([a-z0-9-]+)/);
+  const sm = h.match(/^#\/style\/([a-z0-9-]+)/);
   if (sm) return stylePreviewView(sm[1]);
+  if (h === "#/settings") return settingsView();
+  if (h === "#/styles") return stylesView();
   await homeView();
-  if (location.hash === "#/new") { history.replaceState(null, "", "#/"); comboBuilder(await getCatalog()); }
+  const pendingIdea = sessionStorage.getItem("edg_idea");
+  if (h === "#/new" || pendingIdea) {
+    sessionStorage.removeItem("edg_idea");
+    history.replaceState(null, "", "#/");
+    comboBuilder(await getCatalog(), { topic: pendingIdea ?? "" });
+  }
 }
 window.addEventListener("hashchange", route);
 route();
 
-// ---- login ------------------------------------------------------------------------------------------
+// ---- sign in ----------------------------------------------------------------------------------------
 
+const brandMark = () => el("a", { class: "brand", href: "/" }, el("i", { class: "logo", "aria-hidden": "true" }), "Edigator");
+
+/** Shared-token mode (EDIGATOR_TOKEN): one password for a private editor. */
 function loginView() {
   const input = el("input", { type: "password", placeholder: "Access token", autocomplete: "current-password", required: true });
-  const form = el("form", { class: "card", style: { maxWidth: "380px", margin: "15vh auto", cursor: "default" }, onsubmit: async (e) => {
+  const form = el("form", { class: "auth-card", onsubmit: async (e) => {
     e.preventDefault();
     try { await api("POST", "/login", { token: input.value }); route(); } catch (err) { toast(err.message, "err"); }
   } },
-  el("div", { class: "brand", style: { marginBottom: "18px" } }, el("div", { class: "logo" }), "Edigator"),
-  field("This editor is private. Enter the token you were given.", input),
-  el("button", { class: "btn primary", type: "submit", style: { width: "100%" } }, "Sign in"));
-  $("#app").replaceChildren(form);
+  brandMark(), el("h1", {}, "Private editor"),
+  field("Enter the token you were given.", input),
+  el("button", { class: "btn primary lg", type: "submit" }, "Sign in"));
+  $("#app").replaceChildren(authLayout(form));
   input.focus();
 }
 
-// ---- home -------------------------------------------------------------------------------------------
+/** Sign-in pages: the form beside a full-height photo. */
+const authLayout = (form) => el("div", { class: "auth" },
+  el("div", { class: "auth-art", "aria-hidden": "true" }, el("img", { src: "/img/auth-studio.jpg", alt: "" }),
+    el("div", { class: "auth-quote" }, el("b", {}, "Type an idea. Get a video."), el("span", {}, "50+ styles, a real timeline and your AI agent, in one editor."))),
+  el("div", { class: "auth-side" }, form));
+
+/** Accounts mode: sign up or log in with email and password. */
+function authView(mode) {
+  const signup = mode === "signup";
+  const email = el("input", { type: "email", required: true, autocomplete: "email", placeholder: "you@example.com", maxlength: 254 });
+  const pw = el("input", { type: "password", required: true, minlength: signup ? 8 : undefined, autocomplete: signup ? "new-password" : "current-password", placeholder: signup ? "At least 8 characters" : "" });
+  const err = el("p", { class: "auth-err", role: "alert" });
+  const go = el("button", { class: "btn primary lg", type: "submit" }, signup ? "Create account" : "Log in");
+  const form = el("form", { class: "auth-card", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    err.textContent = "";
+    if (!email.checkValidity()) { err.textContent = "Enter a valid email address."; return email.focus(); }
+    if (signup && pw.value.length < 8) { err.textContent = "Use a password of at least 8 characters."; return pw.focus(); }
+    go.disabled = true; go.textContent = signup ? "Creating your account…" : "Logging in…";
+    try {
+      await api("POST", `/auth/${signup ? "signup" : "login"}`, { email: email.value, password: pw.value });
+      location.hash === "#/" ? route() : (location.hash = "#/");
+    } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = signup ? "Create account" : "Log in"; }
+  } },
+  brandMark(),
+  el("h1", {}, signup ? "Create your account" : "Welcome back"),
+  el("p", { class: "muted" }, signup ? "Free to start. 3 exports a month, no card needed." : "Log in to your videos."),
+  field("Email", email), field("Password", pw), err, go,
+  el("p", { class: "auth-switch" }, signup ? "Already have an account? " : "New to Edigator? ",
+    el("a", { href: signup ? "#/login" : "#/signup" }, signup ? "Log in" : "Create an account")),
+  signup ? el("p", { class: "auth-legal" }, "By signing up you agree to the ", el("a", { href: "/terms" }, "Terms"), " and ", el("a", { href: "/privacy" }, "Privacy Policy"), ".") : null);
+  $("#app").replaceChildren(authLayout(form));
+  email.focus();
+}
+
+async function signOut() {
+  await api("POST", "/auth/logout").catch(() => {});
+  location.href = "/";
+}
+
+// ---- app shell: sidebar + page -----------------------------------------------------------------------
+
+function shell(active, ...content) {
+  const nav = [["#/", "Projects", "grid"], ["#/styles", "Art styles", "palette"], ["#/settings", "Settings", "settings"]];
+  const plan = el("div", { class: "plan-card" });
+  if (session.accounts) {
+    api("GET", "/me").then((me) => {
+      const u = me.usage;
+      plan.replaceChildren(
+        el("div", { class: "row" }, el("b", {}, `${u.plan.title} plan`), el("span", { class: "muted grow", style: { textAlign: "right" } }, `${u.exportsUsed} of ${u.exportsLimit} exports`)),
+        el("div", { class: "meter", role: "progressbar", "aria-label": "Exports used this month", "aria-valuemin": 0, "aria-valuemax": u.exportsLimit, "aria-valuenow": u.exportsUsed },
+          el("i", { style: { width: `${Math.min(100, (u.exportsUsed / u.exportsLimit) * 100)}%` } })),
+        u.plan.id === "free" ? el("a", { class: "btn primary", href: "/pricing" }, "Upgrade") : null);
+    }).catch(() => {});
+  } else plan.replaceChildren(el("b", {}, "Local mode"), el("span", { class: "muted" }, "Everything stays on this computer."));
+  const side = el("aside", { class: "side" },
+    brandMark(),
+    el("nav", { "aria-label": "App" }, nav.map(([href, label, ic]) => el("a", { href, class: "side-link", "aria-current": active === href ? "page" : null }, icon(ic), label))),
+    el("div", { class: "grow" }),
+    plan,
+    session.user ? el("div", { class: "side-user" }, el("span", { class: "grow", title: session.user.email }, session.user.email),
+      el("button", { class: "btn ghost icon", title: "Sign out", "aria-label": "Sign out", onclick: signOut }, icon("logout"))) : null);
+  $("#app").replaceChildren(el("div", { class: "shell" }, side, el("main", { class: "shell-main" }, content)));
+}
+
+// ---- projects dashboard ------------------------------------------------------------------------------
+
+const formatOf = (bp) => (bp.height > bp.width ? "vertical" : "wide");
 
 async function homeView() {
   const [projects, cat] = await Promise.all([api("GET", "/projects"), getCatalog()]);
-  const list = projects.length
-    ? el("div", { class: "grid" }, projects.map((p) => el("a", { class: "card", href: `#/p/${p.id}`, style: { textDecoration: "none", color: "inherit" } },
-        el("div", { class: "thumb" }, cat.blueprints[p.blueprint]?.title ?? p.blueprint),
-        el("h3", {}, p.id),
-        el("p", {}, `v${p.version} · edited ${new Date(p.updated).toLocaleString()}`))))
-    : el("div", { class: "empty" }, el("p", {}, "No projects yet."), el("button", { class: "btn primary", onclick: () => comboBuilder(cat) }, "Create your first video"));
-  $("#app").replaceChildren(el("div", { class: "home" },
-    el("div", { class: "row" }, el("div", { class: "brand" }, el("div", { class: "logo" }), "Edigator"), el("div", { class: "grow" }),
-      el("a", { class: "btn ghost", href: "/welcome.html" }, "About Edigator")),
-    el("div", { class: "hero" },
-      el("div", {}, el("h1", {}, "Your videos"), el("p", {}, "Edit by hand on the timeline, or let an AI agent edit over MCP at ", el("code", { class: "mono" }, `${location.origin}/mcp`), ". Both see the same project, live.")),
-      el("button", { class: "btn primary", onclick: () => comboBuilder(cat) }, "+ New video")),
-    list));
+  const styleOf = (id) => cat.artStyles.find((s) => s.id === id);
+  const thumb = (st, fmt) => st ? el("div", { class: "thumb-art" }, artboard(st, { format: fmt, size: "card" })) : el("div", { class: "thumb-art empty-thumb" }, icon("film", 28));
+  const cards = projects.map((p) => {
+    const fmt = (p.height ?? 1) > (p.width ?? 2) ? "vertical" : "wide";
+    const st = styleOf(p.artStyleId);
+    const card = el("div", { class: "proj", "data-q": `${p.title} ${p.id}`.toLowerCase() },
+      el("a", { class: "proj-link", href: `#/p/${p.id}`, "aria-label": `Open ${p.title}` }, thumb(st && { ...st, sample: p.title }, fmt)), // the thumbnail shows this project's own title
+      el("div", { class: "proj-meta" },
+        el("div", { class: "grow" }, el("a", { class: "proj-title", href: `#/p/${p.id}` }, p.title),
+          el("div", { class: "muted small" }, [st?.title, ago(p.updated)].filter(Boolean).join(" · "))),
+        el("button", { class: "btn ghost icon", title: "Delete", "aria-label": `Delete ${p.title}`, onclick: () => deleteProject(p) }, icon("trash", 16))));
+    return card;
+  });
+  const grid = el("div", { class: "proj-grid" }, cards);
+  const search = el("input", { type: "search", placeholder: "Search projects", "aria-label": "Search projects", oninput: () => {
+    const q = search.value.trim().toLowerCase();
+    for (const c of cards) c.hidden = !!q && !c.dataset.q.includes(q);
+  } });
+  const typeCards = cat.videoTypes.slice(0, 4).map((t) => el("button", { type: "button", class: "type-tile", onclick: () => comboBuilder(cat, { videoType: t.id }) },
+    thumb(styleOf(t.styles[0]), "wide"), el("b", {}, t.title), el("span", { class: "muted small" }, t.blurb)));
+  typeCards.push(el("button", { type: "button", class: "type-tile more", onclick: () => comboBuilder(cat) }, el("div", { class: "thumb-art empty-thumb" }, icon("grid", 28)), el("b", {}, `All ${cat.videoTypes.length} types`), el("span", { class: "muted small" }, "Story, data, tutorial, remake…")));
+  const pick = el("input", { type: "file", accept: "video/*", class: "sr-only", "aria-label": "Choose a video to edit", onchange: () => pick.files[0] && quickEdit(pick.files[0]) });
+  const hero = el("section", { class: "quick", "aria-label": "Edit a video automatically",
+    ondragover: (e) => { e.preventDefault(); hero.classList.add("over"); }, ondragleave: () => hero.classList.remove("over"),
+    ondrop: (e) => { e.preventDefault(); hero.classList.remove("over"); const f = e.dataTransfer.files[0]; if (f) quickEdit(f); } },
+  el("div", { class: "grow" }, el("h1", {}, "Drop in a raw video. Get it edited."),
+    el("p", { class: "muted" }, "Pauses and mistakes cut. Captions, zooms and graphics added. Then change anything you like.")),
+  el("button", { class: "btn primary lg", onclick: () => pick.click() }, icon("plus", 18), "Choose a video"), pick);
+  shell("#/", hero,
+    el("div", { class: "page-head" }, el("h2", {}, "Projects"), el("div", { class: "grow" }),
+      projects.length ? el("label", { class: "search" }, icon("search", 16), search) : null,
+      el("button", { class: "btn primary", onclick: () => comboBuilder(cat) }, icon("plus", 16), "New video")),
+    el("h2", { class: "page-sub" }, projects.length ? "Start from a type" : "Make your first video"),
+    el("div", { class: "type-row" }, typeCards),
+    projects.length ? [el("h2", { class: "page-sub" }, "Recent"), grid] : el("p", { class: "muted", style: { marginTop: "28px" } }, "Pick a type above, or type an idea and your AI agent builds it with you."));
 }
 
-const formatOf = (bp) => (bp.height > bp.width ? "vertical" : "wide");
+/** One video in, one edit out: ask two things, upload, and let the agents work. */
+function quickEdit(file) {
+  if (!/\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name)) return toast("Choose a video file (MP4, MOV, WebM or MKV).", "err");
+  // shortcut: the channel look is remembered in this browser only; move it to the account when sign-in is on
+  const o = autoForm({ look: localStorage.getItem("edigator.look") || "creator-glass", export: !session.accounts });
+  const bar = el("i"), note = el("p", { class: "muted", role: "status" });
+  const go = el("button", { class: "btn primary", onclick: async () => {
+    go.disabled = true;
+    note.textContent = "Uploading…";
+    try {
+      const shape = await videoShape(file);
+      const title = file.name.replace(/\.[^.]+$/, "").slice(0, 80);
+      const opts = o.value();
+      localStorage.setItem("edigator.look", opts.look);
+      const projectId = `${slug(title)}-${Math.random().toString(36).slice(2, 6)}`;
+      await api("POST", "/projects", { projectId, title, videoType: "youtube", artStyle: opts.look, ...shape });
+      await new Promise((ok, no) => {
+        const x = new XMLHttpRequest();
+        x.open("POST", `/api/projects/${projectId}/upload?name=${encodeURIComponent(file.name)}`);
+        x.upload.onprogress = (e) => e.lengthComputable && (bar.style.width = `${(e.loaded / e.total) * 100}%`);
+        x.onload = () => { if (x.status < 300) return ok(); let m = "The upload failed."; try { m = JSON.parse(x.responseText).error; } catch {} no(new Error(m)); };
+        x.onerror = () => no(new Error("The upload failed. Check your connection and try again."));
+        x.send(file);
+      });
+      await api("POST", `/projects/${projectId}/auto`, { ...opts, look: "keep" });
+      location.hash = `#/p/${projectId}`;
+    } catch (e) { note.textContent = ""; bar.style.width = 0; go.disabled = false; toast(e.message, "err"); }
+  } }, icon("spark", 16), "Edit my video");
+  modal(`Edit “${file.name}”`, el("div", {}, o.form, el("div", { class: "progress" }, bar), note), [el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"), go]);
+}
+
+/** The video's own shape (wide, vertical or square), so nothing is letterboxed. */
+const videoShape = (file) => new Promise((ok) => {
+  const v = document.createElement("video"), url = URL.createObjectURL(file);
+  const end = (s) => { URL.revokeObjectURL(url); ok(s); };
+  v.onloadedmetadata = () => {
+    const r = v.videoWidth / v.videoHeight;
+    end(!(r > 0) ? {} : r < 0.8 ? { width: 1080, height: 1920 } : r < 1.2 ? { width: 1080, height: 1080 } : { width: 1920, height: 1080 });
+  };
+  v.onerror = () => end({});
+  v.src = url;
+});
+
+/** The few choices auto edit needs. */
+function autoForm(d = {}) {
+  const radios = (name, label, opts, on) => {
+    const set = el("fieldset", { class: "choice" }, el("legend", {}, label), opts.map(([v, t, hint]) => el("label", {}, el("input", { type: "radio", name, value: v, checked: v === on }), el("span", {}, el("b", {}, t), el("small", {}, hint)))));
+    return { set, get: () => set.querySelector("input:checked").value };
+  };
+  const look = radios("au-look", "Style", [...(d.look === "keep" ? [["keep", "Keep mine", "The look it has now"]] : []), ["creator-glass", "Creator", "Clean, bright, modern"], ["dark-documentary", "Documentary", "Dark and serious"]], d.look ?? "creator-glass");
+  const pace = radios("au-pace", "Pace", [["relaxed", "Relaxed", "Keeps natural pauses"], ["normal", "Normal", "Good for YouTube"], ["fast", "Fast", "Good for Shorts"]], "normal");
+  const box = (t, on) => { const i = el("input", { type: "checkbox", checked: on }); return { row: el("label", { class: "check" }, i, t), get: () => i.checked }; };
+  const captions = box("Captions", true), graphics = box("Graphics for numbers and key lines", true), exp = box("Make the MP4 when it's done", !!d.export), useAi = box("Use my ChatGPT plan for smarter cuts (sends the transcript to ChatGPT)", false);
+  const ai = el("div", { class: "hidden" }, useAi.row);
+  if (!session.accounts) api("GET", "/ai/status").then((s) => ai.classList.toggle("hidden", s.state !== "connected")).catch(() => {});
+  return { form: el("div", {}, look.set, pace.set, captions.row, graphics.row, exp.row, ai, el("p", { class: "muted small" }, d.look === "keep" ? "Works with English speech for now." : ["Works with English speech for now. Your style is remembered for next time. ", el("a", { href: "#/styles", onclick: () => $("#modal").close() }, "Browse 150+ more styles"), " (most are built by your AI agent, so they take longer)."])),
+    value: () => ({ look: look.get(), pace: pace.get(), captions: captions.get(), graphics: graphics.get(), export: exp.get(), useAi: useAi.get() }) };
+}
+
+function deleteProject(p) {
+  modal(`Delete “${p.title}”?`, el("p", { style: { margin: 0 } }, "The project, its media and its exports are removed for good. This can't be undone."), [
+    el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+    el("button", { class: "btn danger-fill", onclick: async () => {
+      try { await api("DELETE", `/projects/${p.id}`); $("#modal").close(); toast("Project deleted", "ok"); route(); } catch (e) { toast(e.message, "err"); }
+    } }, "Delete project"),
+  ]);
+}
+
+// ---- settings: account, plan, agents -----------------------------------------------------------------
+
+async function settingsView() {
+  const me = await api("GET", "/me");
+  const mcpUrl = `${location.origin}/mcp`;
+  const sections = [];
+  const card = (title, ...kids) => el("section", { class: "set-card" }, el("h2", {}, title), kids);
+
+  if (me.user) {
+    const u = me.usage;
+    sections.push(card("Account",
+      el("div", { class: "set-row" }, el("span", { class: "muted" }, "Email"), el("b", {}, me.user.email)),
+      el("div", { class: "set-row" }, el("span", { class: "muted" }, "Member since"), el("span", {}, new Date(me.user.created).toLocaleDateString())),
+      el("button", { class: "btn", onclick: signOut }, icon("logout", 16), "Sign out")));
+    sections.push(card("Plan & usage",
+      el("div", { class: "plan-big" }, el("b", {}, u.plan.title), el("span", { class: "muted" }, `${u.plan.maxHeight}p export${u.plan.watermark ? " · watermark" : " · no watermark"}`)),
+      el("div", { class: "row" }, el("span", { class: "grow" }, "Exports this month"), el("b", {}, `${u.exportsUsed} / ${u.exportsLimit}`)),
+      el("div", { class: "meter lg" }, el("i", { style: { width: `${Math.min(100, (u.exportsUsed / u.exportsLimit) * 100)}%` } })),
+      el("p", { class: "muted small" }, "The count resets on the 1st of each month."),
+      el("a", { class: "btn primary", href: "/pricing" }, u.plan.id === "free" ? "Upgrade" : "Compare plans")));
+  } else {
+    sections.push(card("Local mode", el("p", { class: "muted", style: { margin: 0 } }, "Edigator is running on this computer, so there's no account and no limits. Projects live in the projects folder.")));
+  }
+
+  // agents
+  const keysBox = el("div", { class: "keys" });
+  const newKey = el("div");
+  const cmd = (key) => `claude mcp add --transport http edigator ${mcpUrl}${key ? ` --header "Authorization: Bearer ${key}"` : ""}`;
+  const copyBtn = (text, label = "Copy") => el("button", { type: "button", class: "btn sm", onclick: async (e) => { await navigator.clipboard.writeText(text); e.currentTarget.textContent = "Copied"; } }, label);
+  async function drawKeys() {
+    const keys = await api("GET", "/keys");
+    keysBox.replaceChildren(keys.length ? el("ul", { class: "key-list" }, keys.map((k) => el("li", {},
+      icon("key", 16), el("div", { class: "grow" }, el("b", {}, k.name), el("div", { class: "muted small mono" }, `${k.prefix}… · created ${new Date(k.created).toLocaleDateString()}${k.lastUsed ? ` · last used ${ago(k.lastUsed)}` : " · never used"}`)),
+      el("button", { class: "btn sm danger", onclick: async () => { await api("DELETE", `/keys/${k.id}`); toast("Key revoked", "ok"); drawKeys(); } }, "Revoke"))))
+      : el("p", { class: "muted small" }, "No keys yet."));
+  }
+  if (me.user) {
+    const name = el("input", { type: "text", placeholder: "Key name, e.g. Claude Code on my laptop", maxlength: 60, "aria-label": "Key name" });
+    sections.push(card("Connect an AI agent",
+      el("p", { class: "muted" }, "Create a personal key, then add Edigator to your agent. The agent can only open your projects, and you can revoke the key at any time."),
+      el("div", { class: "row" }, el("div", { class: "grow" }, name), el("button", { class: "btn primary", onclick: async () => {
+        const k = await api("POST", "/keys", { name: name.value }).catch((e) => toast(e.message, "err"));
+        if (!k) return;
+        name.value = "";
+        newKey.replaceChildren(el("div", { class: "key-new" },
+          el("b", {}, "Copy this key now. It won't be shown again."),
+          el("div", { class: "row" }, el("code", { class: "mono grow" }, k.key), copyBtn(k.key)),
+          el("div", { class: "section-title", style: { marginTop: "12px" } }, "Claude Code"),
+          el("div", { class: "row" }, el("pre", { class: "code grow" }, cmd(k.key)), copyBtn(cmd(k.key)))));
+        drawKeys();
+      } }, icon("plus", 16), "Create key")),
+      newKey, keysBox));
+    drawKeys();
+  } else {
+    sections.push(card("Connect an AI agent",
+      el("p", { class: "muted" }, "Any MCP client (Claude Code, Codex, Cursor…) can edit your projects. Changes appear live, and you can undo them."),
+      el("div", { class: "section-title" }, "Claude Code"),
+      el("div", { class: "row" }, el("pre", { class: "code grow" }, cmd()), copyBtn(cmd())),
+      el("div", { class: "section-title", style: { marginTop: "14px" } }, "Other clients (JSON)"),
+      el("pre", { class: "code" }, JSON.stringify({ mcpServers: { edigator: { type: "http", url: mcpUrl } } }, null, 2))));
+  }
+
+  if (me.user) {
+    const pw = el("input", { type: "password", autocomplete: "current-password", placeholder: "Your password", "aria-label": "Your password" });
+    sections.push(el("section", { class: "set-card danger-zone" }, el("h2", {}, "Delete account"),
+      el("p", { class: "muted" }, "Removes your account, every project, its media and exports, and your API keys. This can't be undone."),
+      el("div", { class: "row" }, el("div", { class: "grow" }, pw), el("button", { class: "btn danger-fill", onclick: async () => {
+        if (!pw.value) return pw.focus();
+        try { await api("POST", "/me/delete", { password: pw.value }); location.href = "/"; } catch (e) { toast(e.message, "err"); }
+      } }, "Delete my account"))));
+  }
+  shell("#/settings", el("div", { class: "page-head" }, el("h1", {}, "Settings")), el("div", { class: "set-grid" }, sections));
+}
+
+// ---- art styles browser ------------------------------------------------------------------------------
+
+async function stylesView() {
+  const cat = await getCatalog();
+  let fmt = "wide", chosen = cat.artStyles.find((s) => s.formats.includes(fmt)).id;
+  const board = el("div", { class: "ab-panel" });
+  const host = el("div");
+  const draw = () => board.replaceChildren(...stylePanel(cat.artStyles.find((x) => x.id === chosen), fmt, cat.artGroups));
+  const build = () => {
+    const gallery = styleGallery({ styles: cat.artStyles, groups: cat.artGroups, format: fmt, selected: chosen, onPick: (s) => { chosen = s.id; draw(); } });
+    host.replaceChildren(el("div", { class: "ab-layout" }, gallery.node, board));
+    draw();
+  };
+  const fmtBtn = (f, label) => el("button", { type: "button", class: "chip", "aria-pressed": String(f === fmt), onclick: (e) => {
+    fmt = f;
+    for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+    if (!cat.artStyles.find((s) => s.id === chosen)?.formats.includes(f)) chosen = cat.artStyles.find((s) => s.formats.includes(f)).id;
+    build();
+  } }, label);
+  shell("#/styles",
+    el("div", { class: "page-head" }, el("h1", {}, "Art styles"), el("div", { class: "grow" }),
+      el("div", { class: "sg-chips", role: "group", "aria-label": "Format" }, fmtBtn("wide", "16:9 wide"), fmtBtn("vertical", "9:16 vertical")),
+      el("button", { class: "btn primary", onclick: () => comboBuilder(cat, { artStyle: chosen }) }, icon("plus", 16), "Use this style")),
+    host);
+  build();
+}
 
 const libCache = new Map();
 const styleLib = (id) => { if (!libCache.has(id)) libCache.set(id, api("GET", `/art-styles/${id}/library`).catch(() => ({ films: [] }))); return libCache.get(id); };
@@ -131,7 +441,7 @@ function stylePanel(st, fmt, groups) {
     }
     const copy = (text) => el("button", { type: "button", class: "btn sm", onclick: async (e) => { await navigator.clipboard.writeText(text); e.target.textContent = "Copied"; } }, "Copy");
     prompts.replaceChildren(...(lib.films ?? []).map((f) => el("details", { class: "sp-prompt" },
-      el("summary", {}, el("b", {}, f.title), el("span", { class: "faint" }, " · the prompt behind this film")),
+      el("summary", {}, el("b", {}, f.title), el("span", { class: "faint" }, f.video && st.group !== "lemo" ? " · the prompt behind this film" : " · prompts for this style")),
       el("div", { class: "sp-ph" }, el("span", {}, "Same style, your idea"), copy(f.styleYourIdea)), el("pre", {}, f.styleYourIdea),
       el("div", { class: "sp-ph" }, el("span", {}, "Exact prompt"), copy(f.exact)), el("pre", {}, f.exact))));
   });
@@ -139,8 +449,9 @@ function stylePanel(st, fmt, groups) {
 }
 
 /** New video, step by step: 1 what kind of video, 2 the art style (with a preview), 3 script and details. */
-function comboBuilder(cat) {
-  const pick = { videoType: "", blueprint: "short", artStyle: "paper-collage", soundPalette: "subtle", topic: "", script: "", name: "" };
+/** preset: { topic, videoType, artStyle } from the landing idea box, a type tile or the style browser. */
+function comboBuilder(cat, preset = {}) {
+  const pick = { videoType: "", blueprint: "short", artStyle: preset.artStyle ?? "paper-collage", soundPalette: "subtle", topic: preset.topic ?? "", script: "", name: "" };
   const typeById = (id) => cat.videoTypes.find((t) => t.id === id);
   const styleById = (id) => cat.artStyles.find((s) => s.id === id);
   const fmtNow = () => formatOf(cat.blueprints[pick.blueprint]);
@@ -155,10 +466,10 @@ function comboBuilder(cat) {
     modal("New video", el("div", {}, steps(1), el("h3", { class: "wiz-q" }, "What kind of video do you want to make?"),
       el("div", { class: "type-grid" }, cat.videoTypes.map((t) => el("button", { type: "button", class: "type-card", "aria-pressed": String(pick.videoType === t.id),
         onclick: () => {
-          if (pick.videoType !== t.id) Object.assign(pick, { videoType: t.id, blueprint: t.blueprint, artStyle: t.styles[0] });
+          if (pick.videoType !== t.id) Object.assign(pick, { videoType: t.id, blueprint: t.blueprint, artStyle: preset.artStyle ?? t.styles[0] });
           stepStyle();
         } },
-        el("span", { class: "type-icon", "aria-hidden": "true" }, t.icon), el("b", {}, t.title), el("span", {}, t.blurb))))),
+        el("div", { class: "thumb-art", "aria-hidden": "true" }, t.id === "talking-head" ? el("img", { class: "thumb-photo", src: "/img/footage-talk.jpg", alt: "" }) : artboard(styleById(t.styles[0]), { format: "wide", size: "card" })), el("b", {}, t.title), el("span", {}, t.blurb))))),
       [cancel()]);
   }
 
@@ -190,8 +501,8 @@ function comboBuilder(cat) {
 
   function stepScript() {
     const t = typeById(pick.videoType), st = styleById(pick.artStyle);
-    const name = el("input", { type: "text", value: pick.name, placeholder: "my-video", required: true, pattern: "[a-z][a-z0-9\\-]{0,47}",
-      title: "lowercase letters, digits and -, starting with a letter", oninput: () => { pick.name = name.value; } });
+    const name = el("input", { type: "text", value: pick.name || pick.topic.slice(0, 60), placeholder: "My video", required: true, maxlength: 120, oninput: () => { pick.name = name.value; } });
+    pick.name = name.value;
     const topic = el("input", { type: "text", value: pick.topic, placeholder: "What is it about?", oninput: () => { pick.topic = topic.value; } });
     const script = el("textarea", { rows: 8, placeholder: "Paste your script here, or leave it empty.", oninput: () => { pick.script = script.value; } });
     script.value = pick.script;
@@ -205,16 +516,18 @@ function comboBuilder(cat) {
     const body = el("form", { class: "combo", id: "combo", onsubmit: async (e) => {
       e.preventDefault();
       try {
-        const { name: projectId, ...rest } = pick;
-        await api("POST", "/projects", { projectId: projectId.trim(), ...rest, topic: rest.topic.trim(), script: rest.script.trim() });
+        const { name: title, ...rest } = pick;
+        if (!title.trim()) { toast("Give your video a name", "err"); return name.focus(); }
+        const projectId = `${slug(title)}-${Math.random().toString(36).slice(2, 6)}`; // unique: the name is only a label
+        await api("POST", "/projects", { projectId, title: title.trim(), ...rest, topic: rest.topic.trim(), script: rest.script.trim() });
         $("#modal").close();
-        location.hash = `#/p/${projectId.trim()}`;
+        location.hash = `#/p/${projectId}`;
       } catch (err) { toast(err.message, "err"); }
     } },
     steps(3),
     el("div", { class: "wiz-summary" }, el("div", { class: "ab-mini" }, artboard(st, { format: fmtNow(), size: "card" })),
       el("div", {}, el("b", {}, `${t.icon} ${t.title} · ${st.title}`), el("p", {}, t.blurb), el("p", { class: "wiz-hint" }, `Built with: ${t.tools.join(", ")}`))),
-    field("Name", name, "Used in links and file names."),
+    field("Name", name),
     field("Topic", topic),
     field("Script", script, "Empty? Your AI agent writes it for this type of video, runs it through the humanizer so it sounds like a person, and shows it to you before building."),
     el("div", {}, el("h4", {}, "Format"), group("blueprint", Object.entries(cat.blueprints), (id, b) => [
@@ -226,19 +539,21 @@ function comboBuilder(cat) {
     name.focus();
   }
 
-  stepType();
+  const vt = preset.videoType && typeById(preset.videoType);
+  if (vt) { Object.assign(pick, { videoType: vt.id, blueprint: vt.blueprint, artStyle: preset.artStyle ?? vt.styles[0] }); stepStyle(); }
+  else stepType();
 }
 
 /** #/style/<id>: one art style, full size, for preview links agents send. */
 async function stylePreviewView(id) {
   const cat = await getCatalog();
   const st = cat.artStyles.find((s) => s.id === id);
-  if (!st) return $("#app").replaceChildren(el("div", { class: "empty" }, el("p", {}, `No art style "${id}".`), el("a", { href: "#/" }, "All projects")));
-  $("#app").replaceChildren(el("div", { class: "home style-page" },
-    el("a", { class: "btn ghost", href: "#/" }, "← Edigator"),
-    el("h1", {}, st.title),
+  if (!st) return shell("#/styles", el("div", { class: "empty-state" }, el("h1", {}, "Style not found"), el("p", { class: "muted" }, `There's no art style called “${id}”.`), el("a", { class: "btn primary", href: "#/styles" }, "Browse all styles")));
+  shell("#/styles",
+    el("div", { class: "page-head" }, el("a", { class: "btn ghost icon", href: "#/styles", "aria-label": "All art styles", title: "All art styles" }, icon("back")), el("h1", {}, st.title), el("div", { class: "grow" }),
+      el("button", { class: "btn primary", onclick: () => comboBuilder(cat, { artStyle: st.id }) }, icon("plus", 16), "Use this style")),
     el("div", { class: "style-page-grid" }, el("div", {}, ...stylePanel(st, st.formats[0], cat.artGroups)),
-      el("div", { class: "style-page-boards" }, st.formats.map((f) => el("div", { class: "ab-frame" }, artboard(st, { format: f, size: "big" })))))));
+      el("div", { class: "style-page-boards" }, st.formats.map((f) => el("div", { class: "ab-frame" }, artboard(st, { format: f, size: "big" }))))));
 }
 
 // ---- schema-driven form (cartridge props) -----------------------------------------------------------
@@ -310,25 +625,44 @@ async function editorView(pid) {
 
   // -- layout
   const player = el("hyperframes-player", { controls: false });
+  player.addEventListener("ready", () => player.seek(st.frame / fps())); // each reload starts at 0: go back to the playhead
   const blank = el("div", { class: "blank" }, el("p", {}, "Drop a video, or add a shot from the Shots tab."));
   const overlay = el("div", { class: "select-overlay" });
   const pickLayer = el("div", { class: "pick-layer hidden", onclick: (e) => pickAt(e) });
   const viewer = el("div", { class: "viewer" }, player, blank, pickLayer, overlay);
   const timecode = el("span", { class: "timecode" }, "0:00.00");
-  const playBtn = el("button", { class: "btn icon", title: "Play (Space)", "aria-label": "Play", onclick: () => togglePlay() }, "▶");
-  const selectBtn = el("button", { class: "btn sm tool-toggle", "aria-pressed": "false", title: "Click an element in the preview to edit it (code scenes)", onclick: () => setSelecting(!st.selecting) }, "⌖ Select element");
-  const undoBtn = el("button", { class: "btn icon", title: "Undo (⌘Z)", "aria-label": "Undo", onclick: () => quiet(edit("POST", "/undo")) }, "↶");
-  const redoBtn = el("button", { class: "btn icon", title: "Redo (⇧⌘Z)", "aria-label": "Redo", onclick: () => quiet(edit("POST", "/redo")) }, "↷");
+  const playBtn = el("button", { class: "btn icon play", title: "Play (Space)", "aria-label": "Play", onclick: () => togglePlay() }, icon("play"));
+  const selectBtn = el("button", { class: "btn sm tool-toggle", "aria-pressed": "false", title: "Click an element in the preview to edit it (code scenes)", onclick: () => setSelecting(!st.selecting) }, icon("target", 16), "Select element");
+  const undoBtn = el("button", { class: "btn icon", title: "Undo (⌘Z)", "aria-label": "Undo", onclick: () => quiet(edit("POST", "/undo")) }, icon("undo"));
+  const redoBtn = el("button", { class: "btn icon", title: "Redo (⇧⌘Z)", "aria-label": "Redo", onclick: () => quiet(edit("POST", "/redo")) }, icon("redo"));
   const verLabel = el("span", { class: "ver" });
+  const titleEl = el("span", { class: "title" }, pid);
   const left = el("aside", { class: "left" });
   const right = el("aside", { class: "right", "aria-label": "Inspector" });
   const pageUrl = new URL(location.href);
   const aiOutcome = pageUrl.searchParams.get("ai");
   if (aiOutcome) { pageUrl.searchParams.delete("ai"); history.replaceState(null, "", pageUrl); }
-  const ai = aiEditor({ el, api, projectId: pid, outcome: aiOutcome,
+  /** Built-in chat commands: run the edits, return what to say. */
+  async function quickCommand(text) {
+    const c = parseCommand(text, { project: st.p, selected: st.sel, frame: st.frame, fonts: cat.graphics.fonts, uniqueId });
+    if (!c) return `I didn’t understand that.\n\n${HELP}`;
+    for (const r of c.requests) await edit(r.method, r.path, r.body);
+    if (c.select) select(c.select);
+    // show the change: move the playhead into a graphic if it isn't on one
+    const gfx = st.p.tracks.animation.filter((s) => s.cartridgeId?.startsWith("yt-"));
+    const shot = gfx.find((s) => s.id === st.sel) ?? gfx.find((s) => st.frame >= s.startFrame && st.frame < s.startFrame + s.durationFrames) ?? gfx[0];
+    if (shot && c.requests.some((r) => /^\/(style|graphics|shots|clips\/yt-)/.test(r.path))) {
+      const into = st.frame - shot.startFrame;
+      if (into < shot.durationFrames * 0.3 || into > shot.durationFrames * 0.85) seek(shot.startFrame + Math.round(shot.durationFrames * 0.6));
+    }
+    if (/^\/(style|graphics)$/.test(c.requests[0]?.path)) renderLeft();
+    const shows = !c.requests.some((r) => r.path === "/graphics") || st.p.tracks.animation.some((s) => s.cartridgeId?.startsWith("yt-"));
+    return c.reply + (shows ? "" : " You’ll see it once you add a graphic, for example: Add a quote: Your words here");
+  }
+  const ai = aiEditor({ el, api, projectId: pid, outcome: aiOutcome, quick: quickCommand,
     getSelection: () => ({ clipId: st.sel, frame: st.frame }), close: () => setAi(false, true) });
   const aiButton = el("button", { class: "btn tool-toggle", id: "ai-editor-toggle", type: "button", "aria-controls": "ai-editor", "aria-expanded": "false",
-    onclick: () => setAi(ai.panel.classList.contains("hidden")) }, "AI Editor");
+    onclick: () => setAi(ai.panel.classList.contains("hidden")) }, icon("spark", 16), "AI Editor");
   function setAi(open, refocus = false) {
     ai.panel.classList.toggle("hidden", !open);
     right.classList.toggle("hidden", open);
@@ -340,27 +674,29 @@ async function editorView(pid) {
   const tlScroll = el("div", { class: "tl-scroll" }, el("canvas"), el("div", { class: "tl-spacer" }));
   const root = el("div", { class: "editor" },
     el("header", { class: "top" },
-      el("a", { class: "btn ghost icon", href: "#/", title: "All projects", "aria-label": "All projects" }, "←"),
-      el("span", { class: "title" }, pid), verLabel, saveState, stepsBar,
+      el("a", { class: "btn ghost icon", href: "#/", title: "All projects", "aria-label": "All projects" }, icon("back")),
+      titleEl, verLabel, saveState, stepsBar,
       el("div", { class: "grow" }),
       undoBtn, redoBtn,
       el("button", { class: "btn", onclick: () => runCheck() }, "Check"),
-      el("button", { class: "btn", onclick: () => mcpHelp() }, "Connect agent"),
+      el("button", { class: "btn", onclick: () => mcpHelp() }, icon("plug", 16), "Connect agent"),
+      el("button", { class: "btn", onclick: () => autoDialog() }, icon("spark", 16), "Auto edit"),
+      el("button", { class: "btn", onclick: () => clipsDialog() }, icon("spark", 16), "Make clips"),
       aiButton,
-      el("button", { class: "btn primary", onclick: () => exportDialog() }, "Export")),
+      el("button", { class: "btn primary", onclick: () => exportDialog() }, icon("download", 16), "Export")),
     left,
     el("section", { class: "stage" }, viewer,
       el("div", { class: "transport" },
-        el("button", { class: "btn icon", title: "Back one second", "aria-label": "Back one second", onclick: () => seek(st.frame - fps()) }, "⏮"),
+        el("button", { class: "btn icon", title: "Back one second", "aria-label": "Back one second", onclick: () => seek(st.frame - fps()) }, icon("prev")),
         playBtn,
-        el("button", { class: "btn icon", title: "Forward one second", "aria-label": "Forward one second", onclick: () => seek(st.frame + fps()) }, "⏭"),
+        el("button", { class: "btn icon", title: "Forward one second", "aria-label": "Forward one second", onclick: () => seek(st.frame + fps()) }, icon("next")),
         timecode, el("div", { class: "grow" }), selectBtn)),
     right, ai.panel,
     el("section", { class: "tl", "aria-label": "Timeline" },
       el("div", { class: "tl-resize", onpointerdown: resizeTl }),
       el("div", { class: "tl-bar" },
-        el("button", { class: "btn sm", title: "Split at playhead (S)", onclick: () => splitSel() }, "✂ Split"),
-        el("button", { class: "btn sm danger", title: "Delete (⌫)", onclick: () => deleteSel() }, "Delete"),
+        el("button", { class: "btn sm", title: "Split at playhead (S)", onclick: () => splitSel() }, icon("split", 14), "Split"),
+        el("button", { class: "btn sm danger", title: "Delete (⌫)", onclick: () => deleteSel() }, icon("trash", 14), "Delete"),
         el("div", { class: "legend" }, [["Video", "--video"], ["Shot", "--shot"], ["Code", "--code"], ["Voice", "--voice"], ["Music", "--music"], ["SFX", "--sfx"]].map(([t, c]) => el("span", {}, el("i", { style: { background: `var(${c})` } }), t))),
         el("div", { class: "grow" }),
         el("button", { class: "btn sm", "aria-label": "Zoom out", onclick: () => tl.zoom(tl.ppf / 1.4) }, "−"),
@@ -392,6 +728,8 @@ async function editorView(pid) {
   async function reload() {
     st.doc = await api("GET", `/projects/${pid}`);
     st.p = st.doc.project;
+    titleEl.textContent = st.doc.title ?? pid;
+    document.title = `${titleEl.textContent} · Edigator`;
     drawSteps();
     verLabel.textContent = `v${st.p.version}`;
     undoBtn.disabled = !st.doc.canUndo;
@@ -409,16 +747,11 @@ async function editorView(pid) {
     const key = `${st.p.version}`;
     if (end > 0 && key !== previewKey) {
       previewKey = key;
-      const at = st.frame;
       player.setAttribute("src", `${st.doc.previewUrl}?v=${st.p.version}`);
-      whenReady(() => player.seek(at / fps()));
+      loadPreviewFonts();
     }
     renderLeft();
     renderRight();
-  }
-  function whenReady(fn, tries = 0) {
-    if (player.ready) return fn();
-    if (tries < 200) setTimeout(() => whenReady(fn, tries + 1), 50);
   }
   const findClip = (id) => {
     for (const k of ["video", "animation", "audio"]) {
@@ -443,7 +776,7 @@ async function editorView(pid) {
   let raf = 0;
   const tick = () => {
     const playing = player.ready && !player.paused;
-    if (playing !== st.playing) { st.playing = playing; playBtn.textContent = playing ? "❚❚" : "▶"; playBtn.setAttribute("aria-label", playing ? "Pause" : "Play"); }
+    if (playing !== st.playing) { st.playing = playing; playBtn.replaceChildren(icon(playing ? "pause" : "play")); playBtn.setAttribute("aria-label", playing ? "Pause" : "Play"); }
     if (playing) {
       st.frame = Math.round(player.currentTime * fps());
       tl.setFrame(st.frame);
@@ -460,6 +793,18 @@ async function editorView(pid) {
     if (on) player.pause();
     pickLayer.classList.toggle("hidden", !on);
     if (!on) overlay.style.display = "none";
+  }
+  /** Exports embed the theme's fonts; the live preview has to fetch them. */
+  function loadPreviewFonts() {
+    const frame = player.iframeElement;
+    if (!frame || frame.dataset.fonts) return;
+    frame.dataset.fonts = "1";
+    frame.addEventListener("load", () => {
+      const doc = frame.contentDocument;
+      if (!doc?.head) return;
+      const families = cat.graphics.fonts.map((f) => `family=${f.replace(/ /g, "+")}${/^(Anton|Bebas Neue)$/.test(f) ? "" : ":wght@400;700"}`).join("&");
+      doc.head.append(Object.assign(doc.createElement("link"), { rel: "stylesheet", href: `https://fonts.googleapis.com/css2?${families}&display=swap` }));
+    });
   }
   /** While selecting, a transparent layer over the preview takes the click (the player's own layer would
    *  otherwise swallow it) and we find the smallest visible scene element under the point. */
@@ -536,9 +881,12 @@ async function editorView(pid) {
     if (track === "video") {
       const a = el("input", { type: "checkbox", checked: clip.hasAudio, onchange: () => quiet(edit("PATCH", `/clips/${clip.id}`, { hasAudio: a.checked })) });
       kids.push(el("label", { class: "check" }, a, "Keep this clip's sound"));
+      const z = el("select", { onchange: () => quiet(edit("PATCH", `/clips/${clip.id}`, { zoom: z.value ? { scale: 1.3, ...clip.zoom, move: z.value } : null })) },
+        [["", "None"], ["hold", "Punched in"], ["slow", "Slow push in"]].map(([v, t]) => el("option", { value: v, selected: v === (clip.zoom?.move ?? "") }, t)));
+      kids.push(field("Zoom", z));
       kids.push(el("hr"), el("div", { class: "section-title" }, "Rough cut"),
         el("p", { class: "muted", style: { fontSize: "12px", marginTop: 0 } }, "Removes silences (and um/uh when there is a transcript), closes the gaps and pulls later clips in."),
-        el("button", { class: "btn", onclick: () => roughCutDialog(clip) }, "✂ Cut silences…"));
+        el("button", { class: "btn", onclick: () => roughCutDialog(clip) }, icon("split", 16), "Cut silences…"));
     }
     if (track === "animation") {
       kids.push(el("hr"));
@@ -552,7 +900,7 @@ async function editorView(pid) {
         kids.push(el("div", { class: "section-title" }, "Scene code"), src,
           el("div", { class: "row", style: { marginTop: "8px" } },
             el("button", { class: "btn primary", onclick: () => saveCode(clip, src.value) }, "Save & check"),
-            el("span", { class: "faint", style: { fontSize: "12px" } }, "or use ⌖ Select element")));
+            el("span", { class: "faint", style: { fontSize: "12px" } }, "or use Select element")));
       }
       kids.push(el("hr"), el("div", { class: "section-title" }, "Sound hooks"), sfxEditor(clip));
       const stills = el("div", { class: "stills" });
@@ -565,7 +913,7 @@ async function editorView(pid) {
         } }, "Render stills"), stills);
     }
     kids.push(el("hr"), el("div", { class: "row" },
-      track !== "animation" ? el("button", { class: "btn", onclick: () => splitSel() }, "✂ Split at playhead") : null,
+      track !== "animation" ? el("button", { class: "btn", onclick: () => splitSel() }, icon("split", 16), "Split at playhead") : null,
       el("button", { class: "btn danger", onclick: () => deleteSel() }, "Delete")));
     right.replaceChildren(el("div", { class: "insp" }, kids));
   }
@@ -658,7 +1006,7 @@ async function editorView(pid) {
     const steps = [
       ["Type", !!c.videoType, openLook, "Choose what kind of video this is"],
       ["Style", !!c.artStyleId, () => browseArtStyles(fmtNow, c.artStyleId), "Choose the art style"],
-      ["Script", !!c.brief?.script, openLook, "Write or approve the script"],
+      ...(c.videoType === "youtube" && !c.brief?.script ? [] : [["Script", !!c.brief?.script, openLook, "Write or approve the script"]]),
       ["Build", (st.p.tracks.video.length + st.p.tracks.animation.length) > 0, () => setAi(true), "Build the shots (AI Editor or your agent)"],
       ...(c.artStyleId && st.p.tracks.animation.length ? [[pendingRestyle().length ? `Rebuild ${pendingRestyle().length} shots` : "In style", !pendingRestyle().length, restyleDialog, "Redraw every shot in the chosen art style"]] : []),
       ["Export", false, () => exportDialog(), "Render the MP4"],
@@ -669,7 +1017,7 @@ async function editorView(pid) {
   }
 
   function renderLeft() {
-    const tabs = el("div", { class: "tabs", role: "tablist" }, [["media", "Media"], ["shots", "Shots"], ["look", "Art style"], ["style", "Tune & sound"]].map(([k, t]) =>
+    const tabs = el("div", { class: "tabs", role: "tablist" }, [["media", "Media"], ["shots", "Shots"], ["look", "Style"], ["style", "Sound"]].map(([k, t]) =>
       el("button", { role: "tab", "aria-selected": String(tab === k), onclick: () => { tab = k; renderLeft(); } }, t)));
     const pane = el("div", { class: "pane", role: "tabpanel" });
     const parts = tab === "media" ? mediaPane() : tab === "shots" ? shotsPane() : tab === "look" ? artStylePane() : stylePane();
@@ -753,7 +1101,7 @@ async function editorView(pid) {
         el("b", {}, c.title), el("p", {}, c.description))),
       el("div", { class: "section-title", style: { marginTop: "18px" } }, "Bespoke"),
       el("div", { class: "cart", tabindex: 0, role: "button", onclick: () => codeDialog(), onkeydown: (e) => e.key === "Enter" && codeDialog() },
-        el("b", {}, "Code scene"), el("p", {}, "Any HTML + GSAP animation. Usually written by an agent; edit it by hand with ⌖ Select element.")),
+        el("b", {}, "Code scene"), el("p", {}, "Any HTML + GSAP animation. Usually written by an agent; edit it by hand with Select element.")),
     ];
   }
   function cartridgeDialog(c) {
@@ -805,11 +1153,26 @@ async function editorView(pid) {
     const cur = cat.artStyles.find((s) => s.id === st.p.config.artStyleId);
     return [
       el("div", { class: "section-title" }, "Art style"),
-      cur ? [el("div", { class: "ab-frame side" }, artboard(cur, { format: fmt, size: "big" })), styleDetails(cur, cat.artGroups)]
+      cur ? [el("div", { class: "ab-frame in-pane" }, artboard(cur, { format: fmt, size: "big" })), styleDetails(cur, cat.artGroups)]
         : el("p", { class: "muted", style: { marginTop: 0 } }, "No art style yet. Pick one so every shot (and any agent) builds in the same look."),
       el("button", { class: "btn primary", style: { width: "100%", marginTop: "12px" }, onclick: () => browseArtStyles(fmt, cur?.id) }, cur ? "Change art style…" : "Choose an art style…"),
       el("small", { class: "faint", style: { display: "block", marginTop: "8px" } }, "Agents read this style from the project and build every new shot in it."),
+      graphicsSection(),
       briefSection(),
+    ];
+  }
+
+  /** The look and animation of every YouTube graphic. The chat changes the same settings. */
+  function graphicsSection() {
+    const g = { look: "solid", motion: "rise", speed: 1, ...st.p.config.graphics };
+    const pick = (key, names) => { const s = el("select", { onchange: () => quiet(edit("POST", "/graphics", { [key]: s.value }).then(renderLeft)) }, Object.entries(names).map(([v, t]) => el("option", { value: v, selected: v === g[key] }, t))); return s; };
+    const speed = el("input", { type: "range", min: 0.5, max: 2, step: 0.1, value: g.speed, onchange: () => quiet(edit("POST", "/graphics", { speed: Number(speed.value) })) });
+    return [
+      el("div", { class: "section-title", style: { marginTop: "22px" } }, "Graphics & animation"),
+      field("Cards", pick("look", { glass: "Frosted glass", documentary: "Documentary", solid: "Solid" })),
+      field("Animation", pick("motion", { blur: "Blur in", rise: "Rise up", slide: "Slide in", pop: "Pop", wipe: "Wipe", cut: "No animation" })),
+      field("Animation speed", speed),
+      el("small", { class: "faint" }, "For every YouTube graphic in this video. You can also ask the AI Editor chat."),
     ];
   }
 
@@ -879,6 +1242,58 @@ async function editorView(pid) {
     ];
   }
 
+  // -- auto edit
+  let autoRun = null;
+  const AUTO_STAGES = [["listen", "Listening to every word"], ["plan", "Finding mistakes and key moments"], ["apply", "Editing"], ["review", "Checking the edit"], ["export", "Making the MP4"], ["verify", "Checking the finished video"]];
+  function autoDialog() {
+    if (autoRun && ["queued", "running"].includes(autoRun.status)) return autoProgress();
+    if (!Object.values(st.p.assets).some((a) => a.kind === "video")) return toast("Upload a video first");
+    const o = autoForm({ look: "keep" });
+    modal("Edit this video automatically", el("div", {}, o.form, el("p", { class: "muted small" }, "Everything it does is one step: press Undo to go back.")), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { autoRun = await api("POST", `/projects/${pid}/auto`, o.value()); autoProgress(); } catch (err) { $("#modal").close(); toast(err.message, "err"); }
+      } }, icon("spark", 16), "Start")]);
+  }
+  // -- clips: a long video in, short vertical clips out
+  function clipsDialog() {
+    if (!Object.values(st.p.assets).some((a) => a.kind === "video")) return toast("Upload a long video first");
+    const count = el("select", { "aria-label": "How many clips" }, [3, 5, 8].map((n) => el("option", { value: n, selected: n === 5 }, `${n} clips`)));
+    modal("Turn this video into short clips", el("div", {}, el("p", { style: { marginTop: 0 } }, "Finds the best moments, cuts each one to a vertical short with captions, and tidies the pauses."), count,
+      el("p", { class: "muted small" }, "Works with English speech. A long video takes a few minutes to listen to.")), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+      el("button", { class: "btn primary", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        modal("Finding the best moments…", el("p", {}, "Listening to every word. You can keep this tab open and come back."));
+        try {
+          const { shorts } = await api("POST", `/projects/${pid}/shorts`, { count: Number(count.value) });
+          modal(`${shorts.length} clips ready to open`, el("ol", {}, shorts.map((s) => el("li", {}, el("a", { href: `#/p/${s.projectId}`, onclick: () => $("#modal").close() }, `${Math.round(s.endSec - s.startSec)}s: ${s.hook.slice(0, 90)}`)))),
+            [el("button", { class: "btn primary", onclick: () => $("#modal").close() }, "Done")]);
+        } catch (err) { $("#modal").close(); toast(err.message, "err"); }
+      } }, icon("spark", 16), "Find clips")]);
+  }
+  function autoProgress() {
+    const r = autoRun, latest = Object.fromEntries(r.steps.map((s) => [s.step, s]));
+    const mmss = (s) => `${Math.floor(Math.round(s) / 60)}:${String(Math.round(s) % 60).padStart(2, "0")}`;
+    const rows = AUTO_STAGES.filter(([k]) => r.options.export || !["export", "verify"].includes(k)).map(([k, t]) => {
+      const s = latest[k] ?? {};
+      return el("li", { class: s.status ?? "wait" }, el("i", { "aria-hidden": "true" }, s.status === "done" ? "✓" : s.status === "error" ? "!" : ""), el("span", { class: "grow" }, t), el("span", { class: "muted small" }, s.status === "done" ? s.summary : ""));
+    });
+    const rep = r.report, stat = (n, t) => n ? el("div", {}, el("b", {}, String(n)), el("span", {}, t)) : null;
+    const done = r.status === "done";
+    const mistakes = (rep.fillers ?? 0) + (rep.retakes ?? 0) + (rep.aiCuts ?? 0);
+    modal(done ? "Your video is edited" : r.status === "error" ? "Auto edit stopped" : "Editing your video…", el("div", { class: "auto" },
+      done ? [rep.url ? el("video", { class: "result", src: rep.url, controls: true }) : null,
+        el("div", { class: "auto-stats" },
+          el("div", { class: "wide" }, el("b", {}, `${mmss(rep.beforeSec)} → ${mmss(rep.afterSec)}`), el("span", {}, "length")),
+          stat(rep.pauses, "pauses cut"), stat(mistakes, "mistakes cut"), stat(rep.captionWords, "words captioned"), stat(rep.graphics, "graphics"), stat(rep.zooms, "zooms")),
+        rep.notes.map((n) => el("p", { class: "muted small" }, n))]
+      : [el("ol", { class: "auto-steps", "aria-live": "polite" }, rows), r.status === "error" ? el("p", { style: { color: "var(--danger)" } }, r.error) : el("p", { class: "muted small" }, r.status === "queued" ? "Waiting for another video to finish." : "You can close this. It keeps working.")]),
+    done ? [el("button", { class: "btn", onclick: () => $("#modal").close() }, "Keep editing"), rep.url ? el("a", { class: "btn primary", href: rep.url, download: "" }, icon("download", 16), "Download MP4") : el("button", { class: "btn primary", onclick: () => exportDialog() }, "Export")]
+      : [el("button", { class: "btn", onclick: () => $("#modal").close() }, "Close")]);
+  }
+
   // -- dialogs
   function roughCutDialog(clip) {
     const min = el("input", { type: "number", min: 0.1, max: 5, step: 0.05, value: 0.4 });
@@ -920,6 +1335,10 @@ async function editorView(pid) {
     } catch (e) { toast(e.message, "err"); }
   }
   function mcpHelp() {
+    if (session.accounts) return modal("Let an AI agent edit this video", el("div", {},
+      el("p", { style: { marginTop: 0 } }, "Create a personal API key in Settings and add Edigator to Claude Code, Codex or any MCP client. Your agent can open only your projects; changes appear here live and can be undone."),
+      el("p", { class: "muted" }, "Then ask: ", el("i", {}, `“Open project ${pid}, cut the silences, add a title card and export.”`))), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Close"), el("a", { class: "btn primary", href: "#/settings" }, icon("key", 16), "Create a key")]);
     const cfg = JSON.stringify({ mcpServers: { edigator: { type: "http", url: `${location.origin}/mcp` } } }, null, 2);
     modal("Let an AI agent edit this video", el("div", {},
       el("p", { style: { marginTop: 0 } }, "Any MCP client (Claude Code, Claude Desktop, Cursor…) can edit this project. Changes appear here live, and you can undo them."),
@@ -934,13 +1353,21 @@ async function editorView(pid) {
   let exportJob = null;
   function exportDialog() {
     if (tl.endFrame() === 0) return toast("Add something to the timeline first", "err");
-    const name = el("input", { type: "text", value: `${pid}-v${st.p.version}` });
-    const body = el("div", {}, field("File name", name, "Unchanged parts come from the cache, so re-exports are fast."));
+    const name = el("input", { type: "text", value: `${slug(st.doc.title ?? pid)}-v${st.p.version}` });
+    const note = el("div");
+    if (session.accounts) api("GET", "/me").then(({ usage: u }) => note.replaceChildren(el("div", { class: "plan-note" },
+      el("span", {}, `${u.plan.title} plan: ${Math.min(st.p.config.height, st.p.config.width, u.plan.maxHeight)}p${u.plan.watermark ? " with a watermark" : ""} · ${Math.max(0, u.exportsLimit - u.exportsUsed)} of ${u.exportsLimit} exports left this month`),
+      u.plan.id === "free" ? el("a", { href: "/pricing" }, "Upgrade") : null))).catch(() => {});
+    const body = el("div", {}, note, field("File name", name, "Unchanged parts come from the cache, so re-exports are fast."));
     modal("Export MP4", body, [
       el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
       el("button", { class: "btn primary", onclick: async () => {
         try { exportJob = await api("POST", `/projects/${pid}/export`, { name: name.value }); st.jobs.set(exportJob.id, exportJob); exportProgress(); }
-        catch (e) { toast(e.message, "err"); }
+        catch (e) {
+          if (e.status !== 402) return toast(e.message, "err");
+          modal("You're out of exports this month", el("p", { style: { margin: 0 } }, e.message), [
+            el("button", { class: "btn", onclick: () => $("#modal").close() }, "Not now"), el("a", { class: "btn primary", href: "/pricing" }, "See plans")]);
+        }
       } }, "Start export"),
     ]);
   }
@@ -1004,6 +1431,13 @@ async function editorView(pid) {
   es.addEventListener("job", (e) => {
     const j = JSON.parse(e.data);
     st.jobs.set(j.id, { ...st.jobs.get(j.id), ...j });
+    if (j.kind === "auto") {
+      const showing = $("#modal").open && $("#modal .auto");
+      autoRun = j.run;
+      if (showing) autoProgress();
+      else if (j.state === "done") toast("Your video is edited. Press Auto edit to run it again, or Undo to go back.", "ok");
+      else if (j.state === "error") toast(j.run.error, "err");
+    }
     if (j.kind === "ingest" && tab === "media") renderLeft();
     if (exportJob && j.id === exportJob.id && $("#modal").open) exportProgress();
     if (j.kind === "export" && j.state === "done" && !$("#modal").open) toast("Export ready", "ok");
@@ -1012,7 +1446,9 @@ async function editorView(pid) {
   teardown = () => { ai.dispose(); es.close(); cancelAnimationFrame(raf); removeEventListener("keydown", onKey); };
 
   try { await reload(); }
-  catch (e) { $("#app").replaceChildren(el("div", { class: "home" }, el("h1", {}, "Project not found"), el("p", { class: "muted" }, e.message), el("a", { href: "#/" }, "← All projects"))); return; }
+  catch (e) { teardown(); shell("", el("div", { class: "empty-state" }, el("h1", {}, "Project not found"), el("p", { class: "muted" }, "It may have been deleted, or it belongs to another account."), el("a", { class: "btn primary", href: "#/" }, "Back to projects"))); return; }
   tl.fit();
   seek(0);
+  const last = (await api("GET", `/projects/${pid}/auto`).catch(() => ({}))).run;
+  if (last && ["queued", "running"].includes(last.status)) { autoRun ??= last; autoProgress(); }
 }

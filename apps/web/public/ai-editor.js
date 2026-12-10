@@ -1,4 +1,5 @@
-export function aiEditor({ el, api, projectId, getSelection, close, outcome }) {
+// quick(prompt): built-in commands (graphics-chat.js), used when ChatGPT isn't connected; resolves to a reply.
+export function aiEditor({ el, api, projectId, getSelection, close, outcome, quick }) {
   const usage = () => el("a", { href: "https://chatgpt.com/settings/usage", target: "_blank", rel: "noopener noreferrer" }, "Manage usage");
   const messages = [];
   let working = false;
@@ -11,25 +12,31 @@ export function aiEditor({ el, api, projectId, getSelection, close, outcome }) {
   const connection = el("div", { class: "ai-connection" });
   const log = el("div", { class: "ai-log", role: "log", "aria-label": "Editing conversation", "aria-live": "polite" });
   const suggestions = el("div", { class: "ai-suggestions" }, [
-    ["Cut silences", "Cut the long silences from the selected video clip."],
-    ["Add a title card", "Add a title card at the beginning of the video."],
+    ["Documentary theme", "Use the documentary theme"],
+    ["Glass theme", "Use the glass theme"],
+    ["Animation style", "Make the animations pop, and faster"],
+    ["Colour", "Change the accent to orange"],
+    ["Add a quote", "Add a quote: "],
+    ["Add a list", "Add a list: First point, second point, third point"],
+    ["Punch in", "Zoom in slowly"],
   ].map(([label, prompt]) => el("button", { class: "btn sm", type: "button", onclick: () => {
     input.value = prompt;
     input.focus();
   } }, label)));
 
-  const input = el("textarea", { rows: 3, maxlength: 4000, placeholder: "Describe an edit…", "aria-label": "Editing request", onkeydown: (event) => {
+  const input = el("textarea", { rows: 3, maxlength: 4000, placeholder: "Describe an edit, like: make the animations pop", "aria-label": "Editing request", onkeydown: (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       form.requestSubmit();
     }
   } });
   const send = el("button", { class: "btn primary sm", type: "submit" }, "Send");
-  const form = el("form", { class: "ai-composer hidden", onsubmit: (event) => {
+  const plan = el("div", { class: "ai-plan muted" });
+  const form = el("form", { class: "ai-composer", onsubmit: (event) => {
     event.preventDefault();
     void submit();
   } }, input, el("div", { class: "ai-composer-actions" },
-    el("div", { class: "ai-plan muted" }, "Using ChatGPT plan", usage()), send));
+    plan, send));
   const panel = el("aside", { class: "ai-editor hidden", id: "ai-editor", "aria-label": "AI Editor" },
     el("header", { class: "ai-heading" }, el("h2", {}, "AI Editor"),
       el("button", { class: "btn ghost icon", "aria-label": "Close AI Editor", onclick: close }, "×")),
@@ -52,27 +59,25 @@ export function aiEditor({ el, api, projectId, getSelection, close, outcome }) {
   function showStatus(info) {
     account = info;
     const connected = info.state === "connected";
-    form.classList.toggle("hidden", !connected);
+    plan.replaceChildren(...(connected ? ["Using ChatGPT plan", usage()] : ["Built-in commands"]));
     connection.classList.toggle("connected", connected);
+    if (!log.childElementCount) log.append(suggestions);
     if (!connected) {
-      log.classList.add("hidden");
       const explanations = {
-        disconnected: "Use your ChatGPT plan to edit this project with a prompt.",
+        disconnected: "Change graphics and animation below. Connect ChatGPT to ask for any edit.",
         expired: "Reconnect your ChatGPT account to keep editing with AI.",
         "permission-required": "Edigator needs permission to use your ChatGPT plan.",
-        unavailable: "Open Edigator on your Mac to use AI Editor.",
+        unavailable: "Type what to change: themes, graphics, animation, colours, fonts, zooms.",
         "use-loopback": "Switch to Edigator’s local address to connect ChatGPT.",
       };
       const canConnect = ["disconnected", "expired", "permission-required"].includes(info.state);
-      connection.replaceChildren(el("p", { class: "muted" }, explanations[info.state]),
+      connection.replaceChildren(...[el("p", { class: "muted" }, explanations[info.state]),
         canConnect ? el("button", { class: "btn ai-sign-in", type: "button", onclick: (event) => connect(event.currentTarget) }, "Continue with ChatGPT") : null,
         info.state === "expired" || info.state === "permission-required"
           ? el("button", { class: "btn ghost", type: "button", onclick: (event) => disconnect(event.currentTarget) }, "Sign out") : null,
-        info.state === "use-loopback" ? el("a", { class: "btn", href: `${info.origin}/?ai=open#/p/${projectId}` }, "Open local editor") : null);
+        info.state === "use-loopback" ? el("a", { class: "btn", href: `${info.origin}/?ai=open#/p/${projectId}` }, "Open local editor") : null].filter(Boolean));
       return;
     }
-    log.classList.remove("hidden");
-    if (!log.childElementCount) log.append(suggestions);
     connection.replaceChildren(el("div", { class: "ai-account" }, el("i"),
       el("span", { title: info.email ?? "ChatGPT connected" }, info.email ?? "ChatGPT connected")),
       el("button", { class: "btn ghost sm", type: "button", onclick: (event) => disconnect(event.currentTarget) }, "Sign out"));
@@ -128,7 +133,18 @@ export function aiEditor({ el, api, projectId, getSelection, close, outcome }) {
 
   async function submit() {
     const prompt = input.value.trim();
-    if (!prompt || working || account?.state !== "connected") return;
+    if (!prompt || working) return;
+    if (account?.state !== "connected") {
+      working = true;
+      send.disabled = true;
+      input.value = "";
+      suggestions.remove();
+      appendMessage("user", prompt);
+      try { appendMessage("assistant", await quick(prompt)); }
+      catch (error) { appendMessage("assistant", `That didn’t work: ${error.message}`); }
+      finally { working = false; send.disabled = false; }
+      return;
+    }
     working = true;
     turn = new AbortController();
     send.disabled = true;
@@ -197,7 +213,7 @@ export function aiEditor({ el, api, projectId, getSelection, close, outcome }) {
 
   return {
     panel,
-    open() { if (!working && !account) void refreshStatus(); if (account?.state === "connected") input.focus(); },
+    open() { if (!working && !account) void refreshStatus(); input.focus(); },
     dispose() { disposed = true; turn?.abort(); },
   };
 }

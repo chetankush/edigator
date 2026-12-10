@@ -13,10 +13,12 @@ export function clipWords(clip: VideoClip, t: Transcript, fps: number) {
   const from = clip.mediaStartFrame / fps;
   const to = from + clip.durationFrames / fps;
   return t
-    .filter((w) => w.start >= from && w.end <= to + 0.05)
+    // Speech models stretch words into the pause beside them, so a cut can land inside a word's times: half a word counts as said.
+    .filter((w) => Math.min(w.end, to) - Math.max(w.start, from) >= Math.min(0.12, (w.end - w.start) / 2) && w.end > from && w.start < to)
     .map((w) => ({
       text: w.text,
-      startFrame: clip.startFrame + Math.round((w.start - from) * fps),
+      src: w, // the transcript word itself
+      startFrame: clip.startFrame + Math.max(0, Math.round((w.start - from) * fps)),
       endFrame: Math.min(clip.startFrame + clip.durationFrames, clip.startFrame + Math.round((w.end - from) * fps)),
     }));
 }
@@ -27,7 +29,9 @@ export function rebuildCaptions(p: ProjectManifest) {
     const t = p.assets[c.assetId]?.transcript;
     return t ? clipWords(c, t, p.config.fps) : [];
   });
-  p.tracks.captions.words = words.sort((a, b) => a.startFrame - b.startFrame);
+  words.sort((a, b) => a.startFrame - b.startFrame);
+  // a word cut in two shows once; a word said twice has two times of its own
+  p.tracks.captions.words = words.filter((w, i) => !(i && words[i - 1].src === w.src && w.startFrame - words[i - 1].startFrame < p.config.fps)).map(({ src: _src, ...w }) => w);
 }
 
 /**

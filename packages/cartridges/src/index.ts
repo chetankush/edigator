@@ -4,11 +4,16 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { lowerThird, smartScreen, titleCard, voxChart, voxHighlight, voxTimeline } from "./editorial.ts";
 import { stickman2d, stickman3d } from "./stickman.ts";
+import { YOUTUBE_GRAPHICS } from "./youtube.ts";
+import { UI_AD } from "./ui-ad.ts";
+import { DOC_KIT } from "./doc-kit.ts";
+import { DOC_PLATES } from "./doc-plates.ts";
 import type { Ctx } from "./util.ts";
 import { ART_STYLES } from "./art-styles.ts";
 
 export * from "./art-styles.ts";
 export * from "./video-types.ts";
+export { GRAPHICS_FONTS, LOOKS, MOTIONS, isGraphic } from "./youtube.ts";
 
 export type { Ctx } from "./util.ts";
 
@@ -22,7 +27,7 @@ export interface Cartridge {
 }
 
 export const CARTRIDGES: Record<string, Cartridge> = Object.fromEntries(
-  [titleCard, lowerThird, smartScreen, voxHighlight, voxChart, voxTimeline, stickman2d, stickman3d].map((c) => [c.id, c as Cartridge]),
+  [titleCard, lowerThird, smartScreen, voxHighlight, voxChart, voxTimeline, stickman2d, stickman3d, ...YOUTUBE_GRAPHICS, ...UI_AD, ...DOC_KIT, ...DOC_PLATES].map((c) => [c.id, c as Cartridge]),
 );
 
 /** Validate props and render the scene file. Throws a readable error for bad props. */
