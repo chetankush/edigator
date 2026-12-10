@@ -6,6 +6,7 @@ import { ART_STYLES, LIBRARY_ENHANCE, LIBRARY_GENERAL, LIBRARY_SOURCE, artStyle,
 import * as access from "./access.ts";
 import * as accounts from "./accounts.ts";
 import * as auto from "./autopilot.ts";
+import * as oauth from "./oauth.ts";
 import type { Brain } from "./agents.ts";
 import * as ops from "./ops.ts";
 import { HOME, events, projectDir, readStacks } from "./store.ts";
@@ -30,8 +31,17 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
 
   r.get("/me", wrap(async (_req, res) => {
     const u = who(res);
-    return { accounts: access.accountsOn(), user: u, usage: u ? accounts.usage(u) : null, plans: accounts.PLANS };
+    return { accounts: access.accountsOn(), user: u, usage: u ? { ...accounts.usage(u), storageUsed: await access.storageUsed(u) } : null, plans: accounts.PLANS };
   }));
+  // OAuth consent (the page Claude sends the user to when adding Edigator as a connector)
+  r.get("/oauth/request/:reqId", wrap(async (req, res) => {
+    signedIn(res);
+    const p = oauth.pendingRequest(String(req.params.reqId));
+    if (!p) throw new ops.NotFound("This sign-in request has expired. Start connecting again from Claude.");
+    return { clientName: p.client.client_name ?? "An app", redirectHost: p.redirectHost };
+  }));
+  r.post("/oauth/decide", wrap(async (req, res) => ({ redirect: oauth.decide(String(req.body?.id ?? ""), signedIn(res).id, req.body?.allow === true) })));
+  r.post("/oauth/revoke-all", wrap(async (_req, res) => ({ revoked: oauth.revokeAll(signedIn(res).id) })));
   r.get("/keys", wrap(async (_req, res) => accounts.listKeys(signedIn(res).id)));
   r.post("/keys", wrap(async (req, res) => accounts.createKey(signedIn(res).id, req.body?.name)));
   r.delete("/keys/:keyId", wrap(async (req, res) => {
@@ -77,10 +87,12 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
     req.on("close", () => { clearInterval(beat); events.off("project", onProject); events.off("job", onJob); });
   });
 
-  r.post("/projects/:id/upload", wrap(async (req) => {
+  r.post("/projects/:id/upload", wrap(async (req, res) => {
     const name = String(req.query.name ?? "");
     if (!name) throw new Error("?name= is required");
-    return ops.uploadAsset(id(req), name, req, by);
+    const max = await access.uploadAllowance(who(res));
+    if (Number(req.get("content-length")) > max) throw Object.assign(new Error(`That file is larger than your plan allows here (${Math.floor(max / 1e6)} MB).`), { status: 413 });
+    return ops.uploadAsset(id(req), name, req, by, max); // the stream is counted too: Content-Length can lie
   }));
 
   r.post("/projects/:id/clips", wrap(async (req) => ops.addMediaClip(id(req), req.body, { expectedVersion: ver(req), by })));

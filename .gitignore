@@ -4,3 +4,5 @@ projects/
 .env
 .claude/worktrees/
 projects-dev/
+*.pem
+*.key

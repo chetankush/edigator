@@ -4,6 +4,7 @@ import { Timeline } from "/timeline.js";
 import { artboard, styleDetails, styleGallery } from "/styles-gallery.js";
 import { aiEditor } from "/ai-editor.js";
 import { HELP, parseCommand } from "/graphics-chat.js";
+import { SITE, checkoutUrl } from "/site-config.js";
 
 // ---- tiny helpers -----------------------------------------------------------------------------------
 
@@ -111,8 +112,13 @@ async function route() {
   const s = await api("GET", "/session").catch(() => ({ ok: true }));
   Object.assign(session, { accounts: !!s.accounts, user: s.user ?? null });
   const h = location.hash;
-  if (!s.ok) return s.accounts ? authView(h.startsWith("#/login") ? "login" : "signup") : loginView();
+  const reset = h.match(/^#\/reset\/([\w-]+)/);
+  if (s.accounts && reset) return resetView(reset[1]);
+  if (s.accounts && h === "#/forgot") return forgotView();
+  if (!s.ok) return s.accounts ? authView(h.startsWith("#/login") || h.startsWith("#/authorize") ? "login" : "signup") : loginView();
   if (h.startsWith("#/login") || h.startsWith("#/signup")) return location.replace("#/");
+  const az = h.match(/^#\/authorize\/([\w-]+)/);
+  if (az) return consentView(az[1]);
   const m = h.match(/^#\/p\/([a-z][a-z0-9-]*)/);
   if (m) return editorView(m[1]);
   const sm = h.match(/^#\/style\/([a-z0-9-]+)/);
@@ -169,18 +175,63 @@ function authView(mode) {
     go.disabled = true; go.textContent = signup ? "Creating your account…" : "Logging in…";
     try {
       await api("POST", `/auth/${signup ? "signup" : "login"}`, { email: email.value, password: pw.value });
-      location.hash === "#/" ? route() : (location.hash = "#/");
+      location.hash === "#/" || location.hash.startsWith("#/authorize/") ? route() : (location.hash = "#/");
     } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = signup ? "Create account" : "Log in"; }
   } },
   brandMark(),
   el("h1", {}, signup ? "Create your account" : "Welcome back"),
   el("p", { class: "muted" }, signup ? "Free to start. 3 exports a month, no card needed." : "Log in to your videos."),
   field("Email", email), field("Password", pw), err, go,
+  signup ? null : el("p", { class: "auth-switch" }, el("a", { href: "#/forgot" }, "Forgot your password?")),
   el("p", { class: "auth-switch" }, signup ? "Already have an account? " : "New to Edigator? ",
     el("a", { href: signup ? "#/login" : "#/signup" }, signup ? "Log in" : "Create an account")),
   signup ? el("p", { class: "auth-legal" }, "By signing up you agree to the ", el("a", { href: "/terms" }, "Terms"), " and ", el("a", { href: "/privacy" }, "Privacy Policy"), ".") : null);
   $("#app").replaceChildren(authLayout(form));
   email.focus();
+}
+
+/** Ask for a reset link. The answer is the same whether or not the email has an account. */
+function forgotView() {
+  const email = el("input", { type: "email", required: true, autocomplete: "email", placeholder: "you@example.com", maxlength: 254 });
+  const msg = el("p", { class: "auth-err", role: "status" });
+  const go = el("button", { class: "btn primary lg", type: "submit" }, "Email me a reset link");
+  const form = el("form", { class: "auth-card", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    if (!email.checkValidity()) { msg.textContent = "Enter a valid email address."; return email.focus(); }
+    go.disabled = true;
+    try { await api("POST", "/auth/forgot", { email: email.value }); msg.textContent = "If that email has an account, a reset link is on its way. It works for 30 minutes."; }
+    catch (x) { msg.textContent = x.message; go.disabled = false; }
+  } }, brandMark(), el("h1", {}, "Reset your password"), field("Email", email), msg, go,
+  el("p", { class: "auth-switch" }, el("a", { href: "#/login" }, "Back to log in")));
+  $("#app").replaceChildren(authLayout(form));
+  email.focus();
+}
+function resetView(token) {
+  const pw = el("input", { type: "password", required: true, minlength: 8, autocomplete: "new-password", placeholder: "At least 8 characters" });
+  const err = el("p", { class: "auth-err", role: "alert" });
+  const form = el("form", { class: "auth-card", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault();
+    if (pw.value.length < 8) { err.textContent = "Use a password of at least 8 characters."; return pw.focus(); }
+    try { await api("POST", "/auth/reset", { token, password: pw.value }); history.replaceState(null, "", "#/"); route(); toast("Password changed. You're logged in.", "ok"); }
+    catch (x) { err.textContent = x.message; }
+  } }, brandMark(), el("h1", {}, "Choose a new password"), field("New password", pw), err,
+  el("button", { class: "btn primary lg", type: "submit" }, "Save and log in"));
+  $("#app").replaceChildren(authLayout(form));
+  pw.focus();
+}
+/** OAuth consent: an MCP client (claude.ai, Claude Desktop) asks to edit this user's projects. */
+async function consentView(id) {
+  let req;
+  try { req = await api("GET", `/oauth/request/${id}`); } catch (e) {
+    return shell("#/", el("div", { class: "empty-state" }, el("h1", {}, "Link expired"), el("p", { class: "muted" }, e.message), el("a", { class: "btn primary", href: "#/" }, "Go to my projects")));
+  }
+  const decide = async (allow) => {
+    try { const r = await api("POST", "/oauth/decide", { id, allow }); location.href = r.redirect; } catch (e) { toast(e.message, "err"); }
+  };
+  shell("#/", el("div", { class: "empty-state" },
+    el("h1", {}, `Connect ${req.clientName} to Edigator?`),
+    el("p", { class: "muted" }, `${req.clientName} will be able to see, edit and export the projects in your account (${session.user?.email}). It will send you back to ${req.redirectHost}. You can disconnect it at any time in Settings.`),
+    el("div", { class: "row" }, el("button", { class: "btn primary", onclick: () => decide(true) }, "Allow"), el("button", { class: "btn", onclick: () => decide(false) }, "Cancel"))));
 }
 
 async function signOut() {
@@ -200,7 +251,7 @@ function shell(active, ...content) {
         el("div", { class: "row" }, el("b", {}, `${u.plan.title} plan`), el("span", { class: "muted grow", style: { textAlign: "right" } }, `${u.exportsUsed} of ${u.exportsLimit} exports`)),
         el("div", { class: "meter", role: "progressbar", "aria-label": "Exports used this month", "aria-valuemin": 0, "aria-valuemax": u.exportsLimit, "aria-valuenow": u.exportsUsed },
           el("i", { style: { width: `${Math.min(100, (u.exportsUsed / u.exportsLimit) * 100)}%` } })),
-        u.plan.id === "free" ? el("a", { class: "btn primary", href: "/pricing" }, "Upgrade") : null);
+        u.plan.id === "free" ? el("a", { class: "btn primary", href: checkoutUrl(session.user) ?? "/pricing" }, "Upgrade") : null);
     }).catch(() => {});
   } else plan.replaceChildren(el("b", {}, "Local mode"), el("span", { class: "muted" }, "Everything stays on this computer."));
   const side = el("aside", { class: "side" },
@@ -342,8 +393,9 @@ async function settingsView() {
       el("div", { class: "plan-big" }, el("b", {}, u.plan.title), el("span", { class: "muted" }, `${u.plan.maxHeight}p export${u.plan.watermark ? " · watermark" : " · no watermark"}`)),
       el("div", { class: "row" }, el("span", { class: "grow" }, "Exports this month"), el("b", {}, `${u.exportsUsed} / ${u.exportsLimit}`)),
       el("div", { class: "meter lg" }, el("i", { style: { width: `${Math.min(100, (u.exportsUsed / u.exportsLimit) * 100)}%` } })),
-      el("p", { class: "muted small" }, "The count resets on the 1st of each month."),
-      el("a", { class: "btn primary", href: "/pricing" }, u.plan.id === "free" ? "Upgrade" : "Compare plans")));
+      el("div", { class: "row" }, el("span", { class: "grow" }, "Storage"), el("b", {}, `${(u.storageUsed / 1e9).toFixed(2)} of ${u.plan.storageMB / 1000} GB`)),
+      el("p", { class: "muted small" }, `The export count resets on the 1st of each month. Uploads up to ${u.plan.maxUploadMB >= 1000 ? `${u.plan.maxUploadMB / 1000} GB` : `${u.plan.maxUploadMB} MB`} each.`),
+      u.plan.id === "free" ? el("a", { class: "btn primary", href: checkoutUrl(me.user) ?? "/pricing" }, `Upgrade to Pro, $${SITE.priceMonthly}/month`) : el("a", { class: "btn", href: "/pricing" }, "Compare plans")));
   } else {
     sections.push(card("Local mode", el("p", { class: "muted", style: { margin: 0 } }, "Edigator is running on this computer, so there's no account and no limits. Projects live in the projects folder.")));
   }
@@ -362,7 +414,11 @@ async function settingsView() {
   }
   if (me.user) {
     const name = el("input", { type: "text", placeholder: "Key name, e.g. Claude Code on my laptop", maxlength: 60, "aria-label": "Key name" });
-    sections.push(card("Connect an AI agent",
+    sections.push(card("Connect Claude",
+      el("p", { class: "muted" }, "Claude (claude.ai or Claude Desktop): Settings → Connectors → Add custom connector, and paste this URL. Claude asks you to sign in here and allow it."),
+      el("div", { class: "row" }, el("pre", { class: "code grow" }, mcpUrl), copyBtn(mcpUrl)),
+      el("button", { class: "btn", onclick: async () => { const r = await api("POST", "/oauth/revoke-all").catch((e) => toast(e.message, "err")); if (r) toast(`Disconnected ${r.revoked ? "all connected apps" : "nothing (no apps were connected)"}`, "ok"); } }, "Disconnect all connected apps")));
+    sections.push(card("Personal keys (Claude Code and other agents)",
       el("p", { class: "muted" }, "Create a personal key, then add Edigator to your agent. The agent can only open your projects, and you can revoke the key at any time."),
       el("div", { class: "row" }, el("div", { class: "grow" }, name), el("button", { class: "btn primary", onclick: async () => {
         const k = await api("POST", "/keys", { name: name.value }).catch((e) => toast(e.message, "err"));

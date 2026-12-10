@@ -1,0 +1,9 @@
+**/node_modules
+.git
+.claude
+projects
+projects-dev
+*.mp4
+.env
+*.pem
+*.key

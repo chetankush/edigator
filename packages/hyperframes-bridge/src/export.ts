@@ -85,6 +85,7 @@ export interface ExportOptions {
   finish?: { maxHeight?: number; watermark?: string };
 }
 
+const WATERMARK_FONTS = ["/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"];
 /** ffmpeg -vf for the plan limits, or null when the picture can be copied as it is. */
 /** "720p" means the short side, so a vertical 720p video is 720x1280. */
 export function finishFilter(height: number, f: ExportOptions["finish"], width = Infinity): string | null {
@@ -92,7 +93,9 @@ export function finishFilter(height: number, f: ExportOptions["finish"], width =
   if (f?.maxHeight && Math.min(width, height) > f.maxHeight) parts.push(width < height ? `scale=${f.maxHeight}:-2` : `scale=-2:${f.maxHeight}`);
   if (f?.watermark) {
     const text = f.watermark.replace(/[^A-Za-z0-9 .\-]/g, "");
-    parts.push(`drawtext=text='${text}':fontcolor=white@0.85:fontsize=min(w\\,h)/28:box=1:boxcolor=black@0.35:boxborderw=12:x=w-tw-h/30:y=h-th-h/30`);
+    // a named font file: static ffmpeg builds often ship fontconfig without a config, and drawtext then fails
+    const font = WATERMARK_FONTS.find((f) => existsSync(f));
+    parts.push(`drawtext=text='${text}':fontcolor=white@0.85:fontsize=min(w\\,h)/28:box=1:boxcolor=black@0.35:boxborderw=12:x=w-tw-h/30:y=h-th-h/30${font ? `:fontfile=${font}` : ""}`);
   }
   return parts.length ? parts.join(",") : null;
 }
