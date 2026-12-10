@@ -132,6 +132,26 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
     removeFillers: z.boolean().default(true), expectedVersion: Version,
   }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.roughCut(projectId, clipId, a, { expectedVersion, by })));
 
+  tool("get_transcript", "Read what is said in a video or audio clip, word by word: each word's index i, text, source times, whether it is cut, and its film frame. Fillers are flagged. Pieces of one recording left by earlier cuts are read (and edited) as one.", {
+    projectId: Id, clipId: Id,
+  }, async ({ projectId, clipId }) => {
+    const t = await ops.getTranscript(projectId, clipId);
+    return ok({ ...t, words: t.words.map((w) => `${w.i}${w.cut ? "x" : ""}${w.filler ? "*" : ""}:${w.text}`).join(" "),
+      key: "index:word; x = cut, * = filler. Pass indexes to cut_words / restore_words." });
+  });
+
+  tool("cut_words", "Edit by text: cut words out of a clip (by index ranges from get_transcript, or every time a phrase is said). The video is cut there and later clips move up. Undo with undo.", {
+    projectId: Id, clipId: Id, ...ops.CutWordsInput.shape, expectedVersion: Version,
+  }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.cutWords(projectId, clipId, a, { expectedVersion, by })));
+
+  tool("restore_words", "Bring cut words back (by index ranges from get_transcript); no ranges brings back the whole recording.", {
+    projectId: Id, clipId: Id, ranges: ops.CutWordsInput.shape.ranges, expectedVersion: Version,
+  }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.restoreWords(projectId, clipId, a, { expectedVersion, by })));
+
+  tool("cleanup_speech", "One-click speech cleanup on a clip with a transcript: cut filler words, false starts (keeps the last take) and shorten long pauses. Returns what was cut and the seconds saved.", {
+    projectId: Id, clipId: Id, ...ops.CleanupInput.shape, expectedVersion: Version,
+  }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.cleanupSpeech(projectId, clipId, a, { expectedVersion, by })));
+
   tool("import_transcript", "Attach word timings to an asset (when no local speech model is installed): [{text,start,end}] in seconds of the source.", {
     projectId: Id, assetId: Id, words: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() })),
   }, async ({ projectId, assetId, words }) => ok(short(await ops.importTranscript(projectId, assetId, words, { by }))));

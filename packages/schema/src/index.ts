@@ -43,6 +43,7 @@ export const Crop = z.object({ x: z.number().min(0).max(1), x2: z.number().min(0
 export const VideoClip = TimedClip.extend({
   assetId: Id,
   mediaStartFrame: Frame.default(0), // trim into the source
+  sourceWindow: z.tuple([Frame, Frame]).optional(), // source frames that text edits (cut/restore words) can bring back
   hasAudio: z.boolean().default(true),
   // punch-in: hold = framed tighter for the whole clip, slow = pushes in across it; x,y = focus (0 to 1)
   crop: Crop.optional(),
@@ -52,6 +53,7 @@ export const VideoClip = TimedClip.extend({
 export const AudioClip = TimedClip.extend({
   assetId: Id,
   mediaStartFrame: Frame.default(0),
+  sourceWindow: z.tuple([Frame, Frame]).optional(), // source frames that text edits (cut/restore words) can bring back
   volume: z.number().min(0).max(3.98).default(1),
   role: z.enum(["voice", "music", "sfx"]).default("voice"), // music ducks under voice in the final mix
 });

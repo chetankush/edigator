@@ -38,7 +38,7 @@ test("an agent builds, checks, inspects and exports a video over MCP", { timeout
 
   try {
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(tools, ["add_asset", "add_media_clip", "attach_sound_design", "auto_edit", "auto_rough_cut", "beat_edit", "check_project", "create_code_scene", "create_project", "edit_shot_code", "get_art_style", "get_project_context", "get_shot_code", "get_writing_guide", "import_transcript", "insert_cartridge_shot", "list_art_styles", "list_cartridges", "list_projects", "list_video_types", "recommend_art_style", "redo", "remove_clip", "render_shot_stills", "set_brief", "set_captions", "set_chapters", "set_graphics", "set_style", "split_clip", "trigger_export", "undo", "update_clip"]);
+    assert.deepEqual(tools, ["add_asset", "add_media_clip", "attach_sound_design", "auto_edit", "auto_rough_cut", "beat_edit", "check_project", "cleanup_speech", "create_code_scene", "create_project", "cut_words", "edit_shot_code", "get_art_style", "get_project_context", "get_shot_code", "get_transcript", "get_writing_guide", "import_transcript", "insert_cartridge_shot", "list_art_styles", "list_cartridges", "list_projects", "list_video_types", "recommend_art_style", "redo", "remove_clip", "render_shot_stills", "restore_words", "set_brief", "set_captions", "set_chapters", "set_graphics", "set_style", "split_clip", "trigger_export", "undo", "update_clip"]);
 
     assert.equal((await call("create_project", { projectId: "doc", width: 640, height: 360 })).isError, undefined);
     assert.equal((await call("create_project", { projectId: "doc" })).isError, true, "no overwriting a project");

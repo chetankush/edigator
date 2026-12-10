@@ -71,7 +71,7 @@ export function parseSilences(log: string, durationSec: number): Range[] {
   return out;
 }
 
-const FILLERS = new Set(["um", "uh", "erm", "er", "ah", "hmm", "uhm", "mm"]);
+export const FILLERS = new Set(["um", "uh", "erm", "er", "ah", "hmm", "uhm", "mm"]);
 
 /** Time ranges of filler words ("um", "uh"…) in a transcript. */
 export function fillerRanges(t: Transcript): Range[] {

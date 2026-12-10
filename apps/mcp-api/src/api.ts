@@ -90,6 +90,11 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
   r.post("/projects/:id/beat-edit", wrap(async (req) => ops.beatEdit(id(req), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/clips/:clipId/rough-cut", wrap(async (req) => ops.roughCut(id(req), String(req.params.clipId), req.body ?? {}, { expectedVersion: ver(req), by })));
 
+  r.get("/projects/:id/clips/:clipId/transcript", wrap(async (req) => ops.getTranscript(id(req), String(req.params.clipId))));
+  r.post("/projects/:id/clips/:clipId/cut-words", wrap(async (req) => ops.cutWords(id(req), String(req.params.clipId), req.body ?? {}, { expectedVersion: ver(req), by })));
+  r.post("/projects/:id/clips/:clipId/restore-words", wrap(async (req) => ops.restoreWords(id(req), String(req.params.clipId), req.body ?? {}, { expectedVersion: ver(req), by })));
+  r.post("/projects/:id/clips/:clipId/cleanup", wrap(async (req) => ops.cleanupSpeech(id(req), String(req.params.clipId), req.body ?? {}, { expectedVersion: ver(req), by })));
+
   r.post("/projects/:id/shots/cartridge", wrap(async (req) => ops.insertCartridge(id(req), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/shots/code", wrap(async (req) => ops.upsertCodeScene(id(req), req.body, { expectedVersion: ver(req), by })));
   r.patch("/projects/:id/shots/:shotId/elements/:elementId", wrap(async (req) =>
