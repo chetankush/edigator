@@ -37,7 +37,8 @@ test("every clip gets a title, a description and hashtags from its own words", (
   assert.ok(m.description.startsWith("Why do 9 out of 10"));
   assert.ok(m.hashtags.includes("#shorts") && m.hashtags.length >= 2 && m.hashtags.every((h) => /^#[a-z]+$/.test(h)));
   const long = clipInfo([], ["Nobody understood better than Nancy Reagan the importance of pursuing treatments that hold promise, and we know it."]);
-  assert.ok(long.title.length <= 101, long.title);
+  assert.ok(long.title.length <= 70 && !long.title.endsWith("…"), long.title);
+  assert.equal(clipInfo([], ["Yeah, well, how do you get to where you are?"]).title, "How do you get to where you are?");
   assert.equal(cardText("Nobody understood better than Nancy Reagan the importance of pursuing treatments"), "Nobody understood better than Nancy Reagan");
   assert.equal(cardText("Why do 9 out of 10 people never pay?"), "Why do 9 out of 10 people never pay?");
 });

@@ -88,7 +88,7 @@ const WEAK_START = /^(and|but|so|because|then|which|that|this|it|they|he|she|als
 const GREETING = /^(hi|hello|hey|welcome|good (morning|evening)|in this (short )?video)\b/i;
 const FILLER = /^(um+|uh+|er+|ah+|hmm+)$/i;
 const QUESTION = /^(how|why|what|when|where|who|which|is|are|do|does|did|can|could|should|would|will)\b/i;
-const NUMBER = /\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|hundred|thousand|million|billion|trillion|percent|half|double|twice)\b/i;
+const NUMBER = /\d|\b(two|three|four|five|six|seven|eight|nine|ten|twenty|hundred|thousand|million|billion|trillion|percent|half|double|twice)\b/i;
 const BOLD = /\b(never|always|nobody|everyone|everybody|biggest|best|worst|only|secret|truth|mistake|wrong|actually|stop|must|proven|guarantee|no one|nothing|forever|most important)\b/i;
 const CONTRAST = /\b(but|instead|however|yet|not|isn'?t|aren'?t|don'?t|doesn'?t|won'?t|can'?t|until|unless|rather than|versus)\b/i;
 const STOP = new Set(("about above after again against along already also although always among another because been before being below between both cannot could didnt does doesnt doing down during each even every from further going have having here into just know like little made make many might more most much must never only other ours over really right same should since some something still such than thank thanks that thats their them then there these they theyre thing things think this those though through today together under until upon very want well were what when where which while will with within without would years your youre yours dont cant wont said says").split(" "));
@@ -110,8 +110,8 @@ export function cardText(title: string, max = 48): string {
 /** A title, description and hashtags for a clip, made from its own words (templates, no AI). */
 export function clipInfo(words: { text: string }[], sents: string[]): { title: string; description: string; hashtags: string[] } {
   // the punchiest of the first sentences: a question, a bold line or a short one beats simply being first;
-  // a long one is cut back to its first clause
-  const line = (s: string) => (s.length > 60 && /^[^,;:]{20,60}[,;:]/.test(s) ? s.split(/[,;:]/)[0] : s);
+  // spoken openers ("Yeah, well, …") make poor titles; a long line is cut back to its first clause
+  const line = (raw: string) => { const s = capFirst(raw.replace(/^((yeah|yes|well|so|okay|ok|you know|i mean|um+|uh+|oh|right|and|but)[,.]?\s+)+/i, "")); return s.length > 60 && /^[^,;:]{20,60}[,;:]/.test(s) ? s.split(/[,;:]/)[0] : s; };
   const pick = sents.slice(0, 4).map(line).map((s, i) => ({ s, v: (/\?$/.test(s) ? 3 : 0) + (BOLD.test(s) || NUMBER.test(s) ? 2 : 0) + (s.length <= 60 ? 2 : 0) - (WEAK_START.test(s) ? 4 : 0) - i * 0.5 }))
     .sort((a, b) => b.v - a.v)[0]?.s ?? "";
   const counts = new Map<string, number>();
@@ -121,7 +121,7 @@ export function clipInfo(words: { text: string }[], sents: string[]): { title: s
     if (k.length >= 5 && !STOP.has(k)) counts.set(k, (counts.get(k) ?? 0) + (name ? 2 : 1));
   });
   const tags = [...counts].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length).slice(0, 3).map(([k]) => `#${k}`);
-  return { title: capFirst(clipText(pick.replace(/[.,;:]+$/, ""), 100)), description: clipText(sents.slice(0, 2).join(" "), 220), hashtags: [...tags, "#shorts"] };
+  return { title: cardText(capFirst(pick.replace(/[.,;:]+$/, "")), 70), description: clipText(sents.slice(0, 2).join(" "), 220), hashtags: [...tags, "#shorts"] };
 }
 
 /**
