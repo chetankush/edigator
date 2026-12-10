@@ -2,11 +2,11 @@
 // the two never drift apart because they are the same functions.
 import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
-import type { Readable } from "node:stream";
+import { Transform, type Readable } from "node:stream";
 import {
   ProjectManifest, applyRoughCut, allClips, projectEndFrame, rebuildCaptions,
   type ShotClip, type Transcript,
@@ -231,7 +231,7 @@ export async function ingested(id: string, assetId: string) {
 }
 
 /** Save an uploaded stream into the project's media folder and register it. */
-export async function uploadAsset(id: string, fileName: string, body: Readable, by?: string) {
+export async function uploadAsset(id: string, fileName: string, body: Readable, by?: string, maxBytes = Infinity) {
   await load(id); // 404 before writing anything
   const ext = extname(fileName).toLowerCase();
   if (!KIND_BY_EXT[ext]) throw new Error(`unsupported file type ${ext || "(none)"}`);
@@ -239,8 +239,18 @@ export async function uploadAsset(id: string, fileName: string, body: Readable, 
   const assetId = `${/^[a-z]/.test(stem) ? "" : "a-"}${stem}-${randomUUID().slice(0, 6)}`;
   await mkdir(mediaDir(id), { recursive: true });
   const path = join(mediaDir(id), `${assetId}${ext}`);
-  await pipeline(body, createWriteStream(path));
-  if ((await stat(path)).size === 0) throw new Error("empty upload");
+  let bytes = 0;
+  const limit = new Transform({ transform(chunk, _enc, cb) {
+    bytes += chunk.length;
+    cb(bytes > maxBytes ? Object.assign(new Error(`file is larger than ${Math.floor(maxBytes / 1e6)} MB`), { status: 413 }) : null, chunk);
+  } });
+  try {
+    await pipeline(body, limit, createWriteStream(path));
+    if ((await stat(path)).size === 0) throw new Error("empty upload");
+  } catch (e) {
+    await rm(path, { force: true }); // no half files left behind
+    throw e;
+  }
   return addAsset(id, { assetId, path }, by);
 }
 
@@ -568,11 +578,13 @@ export const getJob = (jobId: string) => jobs.get(jobId);
 export const projectJobs = (id: string) => [...jobs.values()].filter((j) => j.projectId === id);
 
 /** Start an export in the background; resolves when it finishes (await it, or follow its events). */
-export function startExport(id: string, a: { name?: string; finish?: { maxHeight?: number; watermark?: string } } = {}): { job: Job; done: Promise<Job> } {
+/** slot: wait for a place in a queue first (the job stays "queued"); its release runs when the export ends. */
+export function startExport(id: string, a: { name?: string; finish?: { maxHeight?: number; watermark?: string }; slot?: () => Promise<() => void> } = {}): { job: Job; done: Promise<Job> } {
   const job: Job = { id: `export-${randomUUID().slice(0, 8)}`, projectId: id, kind: "export", state: "queued" };
   jobs.set(job.id, job);
   const emit = () => events.emit("job", { ...job });
-  const done = withProject(id, () => load(id)).then(async (p) => {
+  let release = () => {};
+  const done = (a.slot ? a.slot() : Promise.resolve(release)).then((r) => { release = r; return withProject(id, () => load(id)); }).then(async (p) => {
     job.state = "running"; emit();
     const name = `${(a.name ?? `${p.id}-v${p.version}`).replace(/[^a-zA-Z0-9._-]+/g, "-")}.mp4`;
     const file = join(exportsDir(id), name);
@@ -590,6 +602,6 @@ export function startExport(id: string, a: { name?: string; finish?: { maxHeight
     Object.assign(job, { state: "error", error: e instanceof Error ? e.message : String(e) });
     emit();
     return job;
-  });
+  }).finally(() => release());
   return { job, done };
 }

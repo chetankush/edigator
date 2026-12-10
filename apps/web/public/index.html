@@ -3,173 +3,102 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Edigator: drop in a raw video, get it edited</title>
-<meta name="description" content="Upload a talking video and Edigator cuts the pauses and mistakes and adds captions, zooms and graphics. Then change anything on a real timeline.">
-
+<title>Edigator: Claude edits your videos</title>
+<meta name="description" content="A video editor for YouTube creators that Claude drives. Works in your browser, uses your own Claude subscription, no AI credits, exports MP4.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='11' fill='%23f6b26b'/%3E%3Crect y='11' width='32' height='11' fill='%23ea7a35'/%3E%3Crect y='22' width='32' height='10' fill='%23b9431c'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Playfair+Display:wght@600&family=Anton&family=Poppins:wght@800&family=JetBrains+Mono:wght@500&family=Permanent+Marker&display=swap">
 <script>(function(){var d=document.documentElement;d.classList.add("js");var t=null;try{t=localStorage.getItem("edg-theme")}catch(e){}d.dataset.theme=t||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")})()</script>
 <link rel="stylesheet" href="/site.css">
 <script type="module" src="/site.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <header class="nav"><div class="wrap top">
   <a class="mark" href="/"><i aria-hidden="true"></i>Edigator</a>
-  <nav aria-label="Main"><a href="#examples">Examples</a><a href="#editor">Editor</a><a href="#teams">Teams</a><a href="/pricing">Pricing</a></nav>
+  <nav aria-label="Main"><a href="#how">How it works</a><a href="#compare">Compare</a><a href="/pricing">Pricing</a><a href="/pricing#faq">FAQ</a></nav>
   <div class="act"><button class="theme" type="button" aria-label="Switch light or dark mode" title="Light or dark"><svg class="sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z"/></svg></button><a class="btn ghost" href="/app#/login">Log in</a><a class="btn ink" href="/app#/signup">Start free</a></div>
 </div></header>
 
-<main>
+<main id="main">
 <section class="wrap hero">
-  <h1 class="rv">Drop in a raw video.<br><span class="pic">Get it edited.</span></h1>
-  <p class="sub rv" style="--d:.1s">Pauses and mistakes cut. Captions, zooms and graphics added. You stay in control.</p>
-  <p class="rv" style="--d:.15s; text-align:center"><a class="btn brand big" href="/app">Edit my video</a></p>
-  <p class="sub rv" style="--d:.18s; font-size:16px">No footage? Type an idea and build it with your AI agent.</p>
-  <form class="idea rv" style="--d:.2s" action="/app" method="get">
-    <label class="sr-only" for="idea">Your video idea</label>
-    <input id="idea" name="idea" type="text" maxlength="300" placeholder="A 30-second short on why cats purr…" autocomplete="off">
-    <button class="btn brand" type="submit">Make it</button>
-  </form>
+  <h1 class="rv">Claude edits your videos.<br><span class="grad">You keep control.</span></h1>
+  <p class="sub rv" style="--d:.1s">No credits. No editing skills. Uses your own Claude subscription.</p>
+  <p class="rv cta-row" style="--d:.15s">
+    <a class="btn brand big" href="/app#/signup">Start free</a>
+    <a class="btn line big" href="/pricing"><span>Pro: <span data-price="monthly">$19</span>/month</span></a>
+  </p>
+  <p class="small muted rv" style="--d:.2s">Works in your browser. AI editing needs a Claude plan. Free tier: 3 exports a month, no card.</p>
 
-  <div class="stack rv" style="--d:.35s" aria-hidden="true">
-    <div class="frame art collage fl" style="--r:-8deg; left:1%; top:70px; width:300px; aspect-ratio:16/9">
-      <div class="p1"></div><div class="sun"></div><b class="label" style="font-size:16px">Why is the sky blue?</b></div>
-    <div class="frame art kinetic fl" style="--r:6deg; animation-delay:-2s; right:2%; top:30px; width:200px; aspect-ratio:9/16; border-radius:18px">
-      <span class="words" style="font-size:54px">STOP<br>SCROLL<br>ING.</span></div>
-    <div class="frame main">
-      <svg viewBox="0 0 640 360" width="100%" height="100%" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a0b3a"/><stop offset="1" stop-color="#0a0a1f"/></linearGradient><linearGradient id="sun" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb347"/><stop offset="1" stop-color="#ff4fa3"/></linearGradient></defs><rect width="640" height="360" fill="url(#sky)"/><circle cx="320" cy="150" r="80" fill="url(#sun)"/><g fill="#14092e"><rect x="230" y="120" width="180" height="5"/><rect x="230" y="134" width="180" height="7"/><rect x="230" y="148" width="180" height="9"/></g><rect y="150" width="640" height="210" fill="#0a0a1f"/><g stroke="#2de2e6" stroke-width="1.5" opacity=".75"><path d="M0 190H640M0 220H640M0 262H640M0 320H640"/><path d="M320 170L40 360M320 170L180 360M320 170L320 360M320 170L460 360M320 170L600 360"/></g></svg>
-      <span style="position:absolute; left:0; right:0; top:33%; text-align:center; font:400 clamp(22px,4vw,46px) Anton,sans-serif; letter-spacing:.02em; color:#fff; text-shadow:0 0 30px rgba(255,79,163,.6)">WHAT IF THE SUN VANISHED?</span>
-      <span style="position:absolute; left:50%; bottom:8%; transform:translateX(-50%); padding:5px 12px; border-radius:8px; background:rgba(0,0,0,.55); color:#fff; font-size:14px; white-space:nowrap; -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px)">8 minutes. That's <b style="color:#25e0ff">how long</b> we'd have.</span></div>
-    <div class="frame photo fl hide-sm" style="--r:-4deg; animation-delay:-4s; left:11%; bottom:0; width:270px; aspect-ratio:16/9">
-      <img src="/img/tile-nature.jpg" alt="" loading="eager" style="object-position:50% 70%"><span class="cap">Why forests <em>make</em> rain</span></div>
-    <div class="frame art stick fl hide-sm" style="--r:5deg; animation-delay:-3s; right:16%; bottom:6px; width:230px; aspect-ratio:16/9">
-      <svg viewBox="0 0 230 130" width="100%" height="100%" fill="none" stroke="#111" stroke-width="3" stroke-linecap="round"><circle cx="80" cy="40" r="13"/><path d="M80 53v38M80 66l-20 14M80 66l22-10M80 91l-16 26M80 91l16 26"/><rect x="118" y="20" width="92" height="36" rx="12" stroke-width="2"/></svg>
-      <span class="say" style="left:136px; top:24px; font-size:14px">Ta-da!</span></div>
-  </div>
+  <figure class="demo rv" style="--d:.3s">
+    <!-- TODO(seller): replace this box with the demo video, e.g.
+         <video controls preload="none" poster="/img/demo-poster.jpg" width="1280" height="720"><source src="/demo.mp4" type="video/mp4"><track kind="captions" src="/demo.vtt" srclang="en" label="English"></video> -->
+    <div class="demo-slot" role="img" aria-label="Demo video coming soon">
+      <span>Demo video coming soon</span>
+      <small>A raw talking-head clip in, a cut, captioned, graphic-rich MP4 out.</small>
+    </div>
+  </figure>
 </section>
 
-<section class="strip">
-  <div class="wrap"><span>Works with</span><b>Claude Code</b><b>Codex</b><b>ChatGPT</b><code>claude mcp add edigator …</code></div>
+<section id="how" class="wrap sec">
+  <h2 class="rv">Three steps.<br><span class="muted">Then just ask.</span></h2>
+  <ol class="steps rv" style="--d:.1s">
+    <li><b>Sign up and upload</b><span>Create a free account and drop in your raw video. Nothing to install.</span></li>
+    <li><b>Connect Claude</b><span>Add Edigator as a connector in Claude (Settings → Connectors), or to Claude Code with one command. Your Claude does the thinking on your own plan.</span></li>
+    <li><b>Ask for the edit</b><span>“Cut the pauses and mistakes from my video, add captions and a chart for the numbers.” You get a real timeline to tweak, and an MP4 to download.</span></li>
+  </ol>
 </section>
 
-<section id="examples" class="wrap sec">
-  <div class="sec-head rv">
-    <h2>One idea.<br><span class="muted">Any style.</span></h2>
-    <div class="chips" role="group" aria-label="Filter examples">
-      <button class="chip" type="button" data-filter="all" aria-pressed="true">All</button>
-      <button class="chip" type="button" data-filter="explainer" aria-pressed="false">Explainers</button>
-      <button class="chip" type="button" data-filter="short" aria-pressed="false">Shorts</button>
-      <button class="chip" type="button" data-filter="launch" aria-pressed="false">Launches</button>
-    </div>
-  </div>
-  <div class="gallery rv" style="--d:.1s">
-    <a class="tile art collage w2 h2" data-kind="explainer" href="/app#/style/paper-collage" aria-label="Paper collage style: Why is the sky blue?">
-      <span class="tag">Paper collage</span><div class="p1"></div><div class="p2"></div><div class="sun"></div><b class="label">Why is the sky blue?</b></a>
-    <a class="tile photo h2" data-kind="short" href="/app#/signup" aria-label="Your own footage, cut and captioned">
-      <img src="/img/footage-talk.jpg" alt="" loading="lazy"><span class="tag ink">Your footage · auto captions</span><span class="cap">And that's when <em>everything</em> changed</span></a>
-    <a class="tile art kinetic h2" data-kind="short" href="/app#/style/kinetic-type" aria-label="Kinetic typography style, 9:16">
-      <span class="tag ink">Kinetic type · 9:16</span><span class="words">YOU<br>WON'T<br>BELIEVE<br>THIS.</span></a>
-    <a class="tile photo h2" data-kind="short" href="/app#/style/film-noir" aria-label="Film noir style">
-      <img src="/img/tile-city.jpg" alt="" loading="lazy"><span class="tag ink">Night city</span><span class="cap noir">The case nobody closed</span></a>
-    <a class="tile art code" data-kind="explainer" href="/app#/signup" aria-label="Code explainer style">
-      <span style="color:#c084fc">const</span> <span style="color:#7dd3fc">cut</span> = <span style="color:#fde68a">edit</span>(<span style="color:#86efac">"silence"</span>)<br><span style="color:#9ca3af">// 3 gaps removed</span>
-      <span class="tag ink br" style="font-size:11px">Code explainer</span></a>
-    <a class="tile art map" data-kind="explainer" href="/app#/style/map-desk" aria-label="History map style">
-      <span class="tag">History map</span>
-      <svg viewBox="0 0 200 172" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path d="M20 150C60 110 50 80 100 70S160 30 185 20" fill="none" stroke="#8b2e1d" stroke-width="3" stroke-dasharray="6 6"/><circle cx="20" cy="150" r="6" fill="#8b2e1d"/><circle cx="185" cy="20" r="6" fill="#8b2e1d"/></svg>
-      <span class="year" style="right:18px; left:auto; bottom:14px; font-size:44px">1492</span></a>
-    <a class="tile art stick w2" data-kind="short" href="/app#/signup" aria-label="Stick story style">
-      <svg viewBox="0 0 520 172" width="100%" height="100%" fill="none" stroke="#111" stroke-width="3" stroke-linecap="round" aria-hidden="true"><circle cx="150" cy="50" r="15"/><path d="M150 65v45M150 80l-24 16M150 80l26-14M150 110l-18 32M150 110l18 32"/><circle cx="330" cy="50" r="15"/><path d="M330 65v45M330 80l-26-10M330 80l24 18M330 110l-18 32M330 110l18 32"/><rect x="190" y="24" width="110" height="40" rx="14" stroke-width="2"/></svg>
-      <span class="say" style="left:40%; top:34px">Plan B?</span>
-      <span class="tag br" style="background:#f1f1f3">Stick story</span></a>
-    <a class="tile art data h2" data-kind="explainer" href="/app#/style/data-3d" aria-label="Data story style">
-      <span class="tag ink tr" style="font-size:11px">Data story</span>
-      <svg viewBox="0 0 220 110" width="100%" height="100%" aria-hidden="true"><g fill="#4f8cff"><rect y="64" width="30" height="46" rx="4"/><rect x="46" y="48" width="30" height="62" rx="4"/><rect x="92" y="32" width="30" height="78" rx="4"/><rect x="138" y="16" width="30" height="94" rx="4"/></g><rect x="184" y="0" width="30" height="110" rx="4" fill="#2fe0a0"/></svg></a>
-    <a class="tile art launch w2" data-kind="launch" href="/app#/style/glass-ui" aria-label="Product launch style">
-      <div class="phone"></div><span class="name">Introducing Nova</span>
-      <span class="tag ink tr" style="font-size:11px">Product launch</span></a>
-    <a class="tile photo w2" data-kind="launch" href="/app#/style/travel-poster" aria-label="Travel style">
-      <img src="/img/hero-travel.jpg" alt="" loading="lazy" style="object-position:50% 22%"><span class="tag">Travel film</span><span class="cap serif">The road to Spiti</span></a>
-  </div>
+<section class="wrap sec" aria-labelledby="what">
+  <h2 id="what" class="rv">What it does</h2>
+  <ul class="feats rv" style="--d:.1s">
+    <li><b>Rough cut</b><span>Pauses, filler words and false starts removed from talking videos.</span></li>
+    <li><b>Word-synced captions</b><span>Transcribed on our server with Whisper, not sent to a third-party speech service.</span></li>
+    <li><b>Documentary and data graphics</b><span>Charts, maps, timelines, quotes and titles, built as code so they stay sharp.</span></li>
+    <li><b>AI voice</b><span>Narration with the open Kokoro voice model. No per-minute fees.</span></li>
+    <li><b>50+ art styles</b><span>From paper collage to film noir, for explainers, shorts and launches.</span></li>
+    <li><b>A real editor</b><span>Timeline, undo history and an inspector, so you can fix anything Claude did.</span></li>
+    <li><b>MP4 export</b><span>1080p with Pro, loudness normalised for YouTube.</span></li>
+    <li><b>Your files, your account</b><span>Only you can open your projects. Delete a project or your account and its files are removed.</span></li>
+  </ul>
 </section>
 
-<section id="editor" class="dark">
-  <div class="wrap">
-    <h2 class="rv">AI drafts it.<br><span>You perfect it.</span></h2>
-    <div class="shot rv" style="--d:.1s" aria-hidden="true">
-      <div class="win">
-        <div class="win-bar"><i></i><i></i><i></i></div>
-        <div class="chat hide-sm"><p class="me">Open on the valley. Slow push in.</p><p class="ai">Done. Added a 4 s push and the title.</p><p class="me">Make the title bounce in.</p><p class="ai">Done ✓</p><div class="ask">Ask for a change…</div></div>
-        <div class="main">
-          <div class="pv photo"><img src="/img/hero-travel.jpg" alt="" loading="lazy" style="object-position:50% 28%"><span class="cap serif">The road to Spiti</span></div>
-          <div class="lanes"><i class="ph"></i>
-            <div style="height:26px"><i style="flex:3;background:#a77bff"></i><i style="flex:2;background:#a77bff;opacity:.75"></i><i style="flex:4;background:#a77bff"></i><i style="flex:2;background:#ff8a4c"></i></div>
-            <div style="height:14px"><i style="flex:1;background:#2fae8c"></i></div>
-            <div style="height:14px"><i style="flex:1;background:#e45aa0;opacity:.7"></i></div>
-          </div>
-        </div>
-      </div>
-      <span class="callout hide-sm" style="left:-20px; top:210px; background:#f0954a; color:#141414">AI chat</span>
-      <span class="callout hide-sm" style="right:-20px; top:44%; background:#fff; color:#1d1d1f">Click to edit</span>
-      <span class="callout hide-sm" style="right:10%; bottom:-16px; background:rgba(255,255,255,.12); color:#fff; -webkit-backdrop-filter:blur(12px); backdrop-filter:blur(12px); border:1px solid rgba(255,255,255,.18)">Real timeline</span>
-    </div>
-    <div class="stats rv">
-      <div><b>50+</b>art styles</div><div><b>10</b>video types</div><div><b>1-click</b>rough cut</div><div><b>Full</b>undo history</div>
-    </div>
+<section id="compare" class="wrap sec" aria-labelledby="cmp">
+  <h2 id="cmp" class="rv">How it compares</h2>
+  <p class="muted rv">Competitor prices as of Dec 2026. Check their sites; prices and plans change.</p>
+  <div class="compare rv">
+    <table>
+      <caption class="sr-only">Edigator compared with other AI video tools</caption>
+      <thead><tr><th scope="col">Tool</th><th scope="col">Price</th><th scope="col">Usage credits</th><th scope="col">Notes</th></tr></thead>
+      <tbody>
+        <tr class="us"><th scope="row">Edigator</th><td>Free, or <span data-price="monthly">$19</span>/mo</td><td>None. Pro includes 50 exports a month.</td><td>Claude does the thinking on your own subscription. Documentary and data graphics. Exports MP4.</td></tr>
+        <tr><th scope="row">Descript</th><td>$24–35/mo</td><td>Yes, AI credits</td><td>Its MCP connector can't export an MP4.</td></tr>
+        <tr><th scope="row">OpusClip</th><td>$15–29/mo</td><td>Yes, credits</td><td>—</td></tr>
+        <tr><th scope="row">Submagic</th><td>$19–69/mo</td><td>See their site</td><td>—</td></tr>
+        <tr><th scope="row">CapCut Pro</th><td>$19.99/mo</td><td>Yes, credits</td><td>—</td></tr>
+        <tr><th scope="row">InVideo AI</th><td>~$20–28/mo</td><td>Yes, credits</td><td>—</td></tr>
+      </tbody>
+    </table>
   </div>
+  <p class="small muted">Edigator's AI editing uses your Claude plan's normal usage limits; we don't sell credits on top. Trademarks belong to their owners.</p>
 </section>
 
-<section id="teams" class="wrap sec">
-  <h2 class="rv" style="margin-bottom:44px">Built for teams.<br><span class="muted">More on the way.</span></h2>
-  <div class="bento rv" style="--d:.1s">
-    <div class="photo" style="grid-column:span 2; grid-row:span 2"><img src="/img/team-meeting.jpg" alt="" loading="lazy"><span class="cap">One workspace for the whole team<small>Shared projects are coming soon.</small></span></div>
-    <div class="feat">
-      <div class="fh"><b>Every version saved</b><span>Undo anything, even last week.</span></div>
-      <ol class="mini versions" aria-hidden="true">
-        <li class="now"><i></i><span>Title bounces in</span><em>now</em></li>
-        <li><i></i><span>Slower push on valley</span><em>2 min</em></li>
-        <li><i></i><span>New voice take</span><em>1 hr</em></li>
-      </ol>
-    </div>
-    <div class="feat">
-      <div class="fh"><b>Locked brand looks</b><span>Your colours and type, every time.</span></div>
-      <div class="mini brandkit" aria-hidden="true">
-        <span class="sw" style="background:#1d1d1f"></span><span class="sw" style="background:#f2efe9"></span><span class="sw" style="background:#d9622b"></span><span class="sw" style="background:#2f5d62"></span>
-        <span class="aa">Aa</span>
-        <span class="lock"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>Locked</span>
-      </div>
-    </div>
-    <div class="feat">
-      <div class="fh"><b>Personal API keys</b><span>Connect an agent in one line.</span></div>
-      <div class="mini keys" aria-hidden="true">
-        <div class="key"><code>edg_••••••7Kq2</code><span class="on">Active</span></div>
-        <div class="agents"><span>Claude Code</span><span>Codex</span><span>ChatGPT</span></div>
-      </div>
-    </div>
-    <div class="feat">
-      <div class="fh"><b>Single sign-on <span class="soon">SOON</span></b><span>One login for the whole company.</span></div>
-      <ul class="mini sso" aria-hidden="true">
-        <li><i style="background:#0b0b0c"></i>Okta</li>
-        <li><i style="background:#2f6fe0"></i>Microsoft Entra</li>
-        <li><i style="background:#e5473b"></i>Google Workspace</li>
-      </ul>
-    </div>
-    <div class="photo" style="grid-column:span 4"><img src="/img/team-desk.jpg" alt="" loading="lazy" style="object-position:50% 40%"><span class="cap">Your editor and your AI agent, on the same timeline<small>Connect Claude Code, Codex or ChatGPT with a personal key.</small></span></div>
-  </div>
+<section class="wrap sec" aria-labelledby="req">
+  <h2 id="req" class="rv">What you need</h2>
+  <ul class="feats rv">
+    <li><b>A modern browser</b><span>Chrome, Safari, Edge or Firefox on a laptop or desktop. Mac or Windows.</span></li>
+    <li><b>A Claude subscription</b><span>For AI editing through claude.ai, Claude Desktop or Claude Code. The editor itself works without it.</span></li>
+    <li><b>Your footage</b><span>MP4, MOV, WebM or MKV, plus audio and images. Free accounts upload up to 500 MB per file.</span></li>
+  </ul>
 </section>
 
 <section class="wrap">
   <div class="cta rv">
-    <h2>Your first video is free.</h2>
-    <p>No card needed. Three exports a month on us.</p>
+    <h2>Your first videos are free.</h2>
+    <p>Three exports a month, no card. Upgrade when you need more.</p>
     <a class="btn white big" href="/app#/signup" style="position:relative">Start free</a>
-    <a class="more" href="/pricing">See pricing →</a>
   </div>
 </section>
 </main>
 
-<footer class="foot"><div class="wrap"><b style="color:var(--ink)">Edigator</b><a href="/pricing">Pricing</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="mailto:[YOUR SUPPORT EMAIL]">Contact</a><span>© 2026 Edigator · Photos from Unsplash</span></div></footer>
+<footer class="foot"><div class="wrap"><b style="color:var(--ink)">Edigator</b><a href="/pricing">Pricing</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a data-support href="/pricing#faq">Contact</a><span>© 2026 Edigator. Not affiliated with Anthropic.</span></div></footer>
 </body>
 </html>
