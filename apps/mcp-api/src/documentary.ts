@@ -1,0 +1,526 @@
+// One command, a whole documentary: script in, voice, beats, scenes, free pictures, music, checks and credits out.
+// The heuristics below pick a scene for each beat; an agent can pass its own beat plan instead and they become the fallback.
+import { execFile } from "node:child_process";
+import { mkdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { snapshotFrames } from "@editor/hyperframes-bridge";
+import { projectEndFrame } from "@editor/schema";
+import { events, buildDir, load, projectDir, withProject } from "./store.ts";
+import * as ops from "./ops.ts";
+import * as find from "./finders.ts";
+
+const run = promisify(execFile);
+
+// ---- looks ----------------------------------------------------------------------------------------------
+
+export type Scene = "counter" | "news" | "bars" | "timeline" | "satellite" | "record" | "evidence" | "title";
+const CARTRIDGE: Record<Scene, string> = {
+  counter: "doc-counter", news: "doc-news", bars: "doc-bars", timeline: "doc-timeline", satellite: "doc-satellite", record: "doc-record", evidence: "doc-evidence", title: "title-card",
+};
+
+export interface Look {
+  title: string; blurb: string; aspect: "16:9" | "9:16"; mood: find.Mood; tokens: Record<string, string>;
+  /** how archive photos are shown, in turn */ photos: ("panel" | "full" | "cutout")[];
+  /** a number with a before and after: the news board, or a counter */ change: "news" | "counter";
+  ring: boolean; captions: boolean;
+}
+const DARK = { "color-bg": "#06070b", "color-surface": "#15161b", "color-fg": "#efe9da", "color-accent": "#e9b949", "font-body": "Inter", "font-display": "Inter" };
+export const LOOKS: Record<string, Look> = {
+  "documentary-gold": { title: "Documentary – dark gold", blurb: "Near-black, one gold accent, archive photos and rolling numbers. Calm and serious.", aspect: "16:9", mood: "dark", tokens: DARK, photos: ["full", "panel"], change: "news", ring: true, captions: false },
+  "news-package": { title: "News package", blurb: "Broadcast boards: before and after cards, a yellow strap, one fact per screen.", aspect: "16:9", mood: "news", tokens: { ...DARK, "color-bg": "#121417", "color-accent": "#f2cf1d" }, photos: ["panel", "full"], change: "news", ring: false, captions: false },
+  "satellite-briefing": { title: "Satellite briefing", blurb: "Dives from orbit to the street through real satellite and aerial imagery, amber readings.", aspect: "16:9", mood: "tense", tokens: { ...DARK, "color-bg": "#05070a", "color-accent": "#ffbe55" }, photos: ["full"], change: "counter", ring: false, captions: false },
+  "archive-investigation": { title: "Archive investigation", blurb: "Greyscale evidence photos with a red ring, typeset records, timestamps.", aspect: "16:9", mood: "tense", tokens: { ...DARK, "color-bg": "#0b0c0e", "color-accent": "#ff4a2e" }, photos: ["panel", "full"], change: "counter", ring: true, captions: false },
+  "vox-explainer": { title: "Vox-style explainer", blurb: "Light paper, bold colour, cut-out photos and big clear numbers.", aspect: "16:9", mood: "light", tokens: { "color-bg": "#efe8da", "color-surface": "#ffffff", "color-fg": "#1d1b18", "color-accent": "#e8412c", "font-body": "Inter", "font-display": "Inter", "doc-vignette": "rgba(60,40,10,0.12)" }, photos: ["cutout"], change: "counter", ring: false, captions: false },
+  "shorts-vertical": { title: "Shorts – documentary vertical", blurb: "9:16 for Shorts, Reels and TikTok: the dark gold look with word-by-word captions.", aspect: "9:16", mood: "dark", tokens: DARK, photos: ["full", "panel"], change: "news", ring: true, captions: true },
+};
+
+// ---- reading the narration ------------------------------------------------------------------------------
+
+const SCALE: Record<string, number> = { thousand: 1e3, k: 1e3, million: 1e6, m: 1e6, billion: 1e9, b: 1e9, bn: 1e9, trillion: 1e12, t: 1e12 };
+export interface Money { value: number; text: string }
+/** Dollar amounts in a sentence: "$40.8 trillion", "$78,000", "$1.2B". */
+export function moneyIn(text: string): Money[] {
+  return [...text.matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?)(?:\s*(thousand|million|billion|trillion|bn|[kmbt])\b)?/gi)].map((m) => ({
+    value: Number(m[1].replace(/,/g, "")) * (SCALE[(m[2] ?? "").toLowerCase()] ?? 1), text: m[0].replace(/\s+/g, " "),
+  }));
+}
+/** Shares: "81%", "19 percent", "one in five" / "1 in 5" (as a percentage). */
+export function shareIn(text: string): number | null {
+  const p = text.match(/(\d+(?:\.\d+)?)\s?(?:%|percent\b)/i);
+  if (p) return Number(p[1]);
+  const W: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+  const o = text.match(/\b(one|two|three|\d+) (?:[a-z]+ )?(?:in|out of) (every )?(two|three|four|five|six|seven|eight|nine|ten|\d+)\b/i);
+  if (!o) return null;
+  const a = W[o[1].toLowerCase()] ?? Number(o[1]), b = W[o[3].toLowerCase()] ?? Number(o[3]);
+  return b > a ? Math.round((a / b) * 1000) / 10 : null;
+}
+export const yearsIn = (text: string) => [...new Set([...text.matchAll(/\b(1[5-9]\d\d|20\d\d)s?\b/g)].map((m) => Number(m[1])))];
+/** Plain numbers that aren't years or money: "from 300 to 850". */
+export const numbersIn = (text: string) => [...text.replace(/\$\s?\d[\d,.]*/g, " ").matchAll(/(?<![\w.])(\d[\d,]*(?:\.\d+)?)(?![\w%])/g)].map((m) => Number(m[1].replace(/,/g, ""))).filter((n) => !(n >= 1500 && n <= 2099 && Number.isInteger(n)));
+
+const SOURCES = ["U.S. Treasury", "Treasury", "Federal Reserve", "the Fed", "FICO", "VantageScore", "Experian", "Equifax", "TransUnion", "Census Bureau", "Congressional Budget Office", "CBO", "IRS", "Bureau of Labor Statistics", "BLS", "Social Security Administration", "FDIC", "Consumer Financial Protection Bureau", "CFPB", "Federal Trade Commission", "FTC", "World Bank", "IMF", "Congress"];
+/** Who a figure comes from, when the narration says so. */
+export function sourceIn(text: string): string | null {
+  const said = text.match(/\b[Aa]ccording to (?:the )?([A-Z][\w.&'-]*(?: (?:of )?[A-Z][\w.&'-]*){0,4})/);
+  if (said) return said[1].replace(/[.,;:]+$/, "");
+  const hit = SOURCES.find((s) => new RegExp(`\\b${s.replace(/[.]/g, "\\.")}\\b`).test(text));
+  return hit && /\b(says|said|reports?|data|figures?|publish(es|ed)?|count|records?|survey|estimates?|shows?|uses?|calculates?|counts?)\b/i.test(text) ? hit.replace(/^the /, "") : null;
+}
+
+/** A few places with coordinates for satellite dives (no geocoding service needed). An agent can pass any lat/lon. */
+export const PLACES: Record<string, { name: string; lat: number; lon: number }> = {
+  "treasury building": { name: "The Treasury Building", lat: 38.8985, lon: -77.0339 }, "white house": { name: "The White House", lat: 38.8977, lon: -77.0365 },
+  "capitol": { name: "The U.S. Capitol", lat: 38.8899, lon: -77.0091 }, "congress": { name: "The U.S. Capitol", lat: 38.8899, lon: -77.0091 },
+  "federal reserve": { name: "The Federal Reserve", lat: 38.8928, lon: -77.0458 }, "washington": { name: "Washington, D.C.", lat: 38.8951, lon: -77.0364 },
+  "wall street": { name: "Wall Street", lat: 40.7064, lon: -74.0094 }, "new york": { name: "New York City", lat: 40.7128, lon: -74.006 },
+  "fort knox": { name: "Fort Knox", lat: 37.8833, lon: -85.9653 }, "silicon valley": { name: "Silicon Valley", lat: 37.3875, lon: -122.0575 },
+  "los angeles": { name: "Los Angeles", lat: 34.0522, lon: -118.2437 }, "chicago": { name: "Chicago", lat: 41.8781, lon: -87.6298 },
+  "detroit": { name: "Detroit", lat: 42.3314, lon: -83.0458 }, "las vegas": { name: "Las Vegas", lat: 36.1699, lon: -115.1398 },
+  "san francisco": { name: "San Francisco", lat: 37.7749, lon: -122.4194 }, "minneapolis": { name: "Minneapolis", lat: 44.9778, lon: -93.265 },
+  "omaha": { name: "Omaha", lat: 41.2565, lon: -95.9345 }, "houston": { name: "Houston", lat: 29.7604, lon: -95.3698 },
+};
+export function placeIn(text: string) {
+  const t = text.toLowerCase();
+  const k = Object.keys(PLACES).sort((a, b) => b.length - a.length).find((p) => new RegExp(`\\b${p}\\b`).test(t));
+  return k ? PLACES[k] : null;
+}
+
+const STOP = new Set("a an the and or but of to in on at by for from with without about as is are was were be been being it its this that these those there their they them we you your our i he she his her my me us so if then than too very just only also not no yes do does did done can could will would should may might must have has had having into over under more most less least much many some any each every all both one two three what which who whom whose when where why how up down out off again further once here same own such few nor because until while during before after above below between through against among own say says said get gets got make makes made".split(" "));
+/** Words worth searching an archive for: proper nouns first, then the longest content words. */
+export function searchWords(text: string, n = 4): string {
+  const words = text.replace(/[$%\d.,;:!?"“”()—–-]+/g, " ").split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w.toLowerCase()));
+  const proper = words.filter((w, i) => /^[A-Z]/.test(w) && i > 0);
+  const rest = words.filter((w) => !proper.includes(w)).sort((a, b) => b.length - a.length);
+  return [...new Set([...proper, ...rest])].slice(0, n).join(" ");
+}
+
+/** The line that goes on screen: the beat itself when short, else its strongest clause, at most about seven words. */
+export function headline(text: string, max = 48): string {
+  const t = text.trim().replace(/[.!?]+$/, "");
+  if (t.length <= max) return t;
+  const clauses = t.split(/[,;:—–]\s*|\s-\s/).map((c) => c.trim()).filter((c) => c.split(/\s+/).length >= 2);
+  const fit = clauses.filter((c) => c.length <= max).sort((a, b) => (/[$\d]/.test(b) ? 1 : 0) - (/[$\d]/.test(a) ? 1 : 0) || b.length - a.length)[0];
+  if (fit) return fit.replace(/^(and|but|so|or)\s+/i, "").replace(/^./, (c) => c.toUpperCase());
+  const words = t.split(/\s+/);
+  let out = "";
+  for (const w of words) { if ((out + " " + w).trim().length > max - 1) break; out = (out + " " + w).trim(); }
+  return `${out}…`;
+}
+/** What a share is of: the words before it, without the verb ("Payment history counts for 35%" gives "Payment history"). */
+export function shareLabel(text: string, fallback = "This share"): string {
+  const at = text.search(/\d+(?:\.\d+)?\s?(?:%|percent)|\b(?:one|two|three|\d+) (?:[a-z]+ )?(?:in|out of) /i);
+  const words = text.slice(0, Math.max(0, at)).replace(SAYS, "").replace(/[^\w' -]/g, " ").trim().split(/\s+/).filter(Boolean);
+  while (words.length && /^(about|around|nearly|almost|roughly|over|under|just|only|counts?|makes?|accounts?|is|are|was|were|for|of|up|holds?|owns?|takes?|gets?|pays?|goes|went|comes?|to|the|a|an|and|but|so)$/i.test(words.at(-1)!)) words.pop();
+  const s = words.slice(-5).join(" ");
+  return s.split(" ").length >= 2 ? s.replace(/^./, (c) => c.toUpperCase()) : fallback;
+}
+
+/** A short caption for a figure: the beat without its amounts and filler openings ("This is", "It was"). */
+const SAYS = /,?\s*(?:(?:according to|says|said|reports?|reported by)\b[^,.]*|(?:[A-Z][\w.]*\s)+(?:data|figures|numbers|records)\s(?:shows?|says?|suggests?))[.!?]?\s*$/;
+export function labelOf(text: string, fallback = "", max = 56): string {
+  const t = text.replace(SAYS, "").replace(/\$\s?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand|million|billion|trillion|bn|[kmbt])\b)?/gi, " ").replace(/\d[\d,]*(?:\.\d+)?\s?(%|percent)?/g, " ")
+    .replace(/[.!?:;—–]+/g, " ").replace(/\s+,/g, ",").replace(/\s+/g, " ").trim()
+    .replace(/^(?:(?:and|but|so|now|this|that|it|there|here|today)\s+)*(?:is|was|are|were|'s)?\s*/i, "").replace(/[\s,]+$/, "");
+  const h = t.split(/\s+/).length >= 2 ? headline(t, max) : fallback;
+  return h.replace(/,$/, "");
+}
+const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1).replace(/\s+\S*$/, "")}…`);
+
+/** Dollar or plain values on a card: 40.83 + "T" for trillions, 78,000 for thousands. */
+export function cardValue(v: number) {
+  for (const [d, u] of [[1e12, "T"], [1e9, "B"], [1e6, "M"]] as const) if (Math.abs(v) >= d) return { value: Math.round((v / d) * 100) / 100, unit: u, decimals: 2 };
+  return { value: v, unit: "", decimals: Number.isInteger(v) ? 0 : 2 };
+}
+const money = (v: number) => { const c = cardValue(v); return `$${c.value.toLocaleString("en-US", { minimumFractionDigits: c.unit ? 2 : 0, maximumFractionDigits: 2 })}${c.unit ? { T: " trillion", B: " billion", M: " million" }[c.unit] : ""}`; };
+
+// ---- beats ----------------------------------------------------------------------------------------------
+
+export interface Unit { text: string; start: number; end: number }
+export interface Beat { text: string; start: number; end: number; plan?: PlannedBeat }
+export interface Word { text: string; start: number; end: number }
+
+/** Sentences of the narration, each spoken as its own line so its timing is exact. */
+export const sentences = (script: string) => paragraphs(script).flat();
+const paragraphs = (script: string) => ops.narrationOf(script).map((para) => para.split(/(?<=[.!?]["”’)]?)\s+(?=["“(]?[A-Z0-9$])/).map((s) => s.trim()).filter(Boolean));
+
+/**
+ * Cut the spoken units into beats of about 2.5 to 4 seconds: long units split at a comma (or between words) near
+ * an even share of their time; a short unit joins its neighbour. Word timings, when there are any, place the cuts.
+ */
+export function splitBeats(units: Unit[], words: Word[] = [], o: { min?: number; max?: number } = {}): Beat[] {
+  const min = o.min ?? 1.8, max = o.max ?? 4.2;
+  const out: Beat[] = [];
+  for (const u of units) {
+    const dur = u.end - u.start;
+    const n = dur > max ? Math.ceil(dur / 3.4) : 1;
+    if (n === 1) { out.push({ ...u }); continue; }
+    const toks = u.text.split(/\s+/);
+    const inside = words.filter((w) => w.start >= u.start - 0.05 && w.end <= u.end + 0.05);
+    let from = 0, t0 = u.start;
+    for (let i = 1; i <= n; i++) {
+      let to = toks.length;
+      if (i < n) {
+        const ideal = Math.round((toks.length * i) / n);
+        // prefer a cut right after a comma within two words of the even split
+        to = [0, 1, -1, 2, -2].map((d) => ideal + d).find((j) => j > from && j < toks.length && /[,;:—]$/.test(toks[j - 1])) ?? Math.max(from + 1, ideal);
+      }
+      const t1 = i === n ? u.end : inside.length ? inside[Math.min(inside.length - 1, Math.round((inside.length * to) / toks.length))].start
+        : u.start + dur * (toks.slice(0, to).join(" ").length / u.text.length);
+      out.push({ text: toks.slice(from, to).join(" "), start: t0, end: t1 });
+      from = to; t0 = t1;
+    }
+  }
+  // a beat shorter than min joins the one before it (or the next one, for the first)
+  for (let i = 0; i < out.length; i++) {
+    if (out.length < 2 || out[i].end - out[i].start >= min) continue;
+    const j = i === 0 ? 1 : i - 1, [a, b] = j < i ? [out[j], out[i]] : [out[i], out[j]];
+    out.splice(Math.min(i, j), 2, { text: `${a.text} ${b.text}`, start: a.start, end: b.end });
+    i = Math.max(-1, Math.min(i, j) - 1);
+  }
+  return out;
+}
+
+// ---- scenes ---------------------------------------------------------------------------------------------
+
+export interface PlannedBeat {
+  scene: Scene; cartridgeId?: string; props: Record<string, unknown>;
+  imageQuery?: string; imageAssetId?: string; place?: { name: string; lat: number; lon: number };
+  why: string;
+}
+
+/** An archive picture with the beat's headline: layouts and sides take turns so consecutive pictures differ. */
+export function photoPlan(text: string, look: Look, index: number, topic?: string, why = "an archive picture"): PlannedBeat {
+  const layout = look.photos[index % look.photos.length], years = yearsIn(text), src = sourceIn(text);
+  return { scene: "evidence", why, imageQuery: searchWords(text) || topic, props: {
+    heading: headline(text, layout === "panel" ? 40 : 48), stamp: years[0] ? String(years[0]) : src ? cut(src.toUpperCase(), 40) : "", sub: "",
+    layout, side: index % 4 < 2 ? "right" : "left", mark: look.ring, markX: 0.5, markY: 0.5, markR: 0.13, pan: index % 2 ? -0.4 : 0.4 } };
+}
+
+/** A dive from orbit onto a place, with the beat's figure (or the place's name) as the reading. */
+export function satellitePlan(text: string, place: { name: string; lat: number; lon: number }): PlannedBeat {
+  const m = moneyIn(text), src = sourceIn(text);
+  return { scene: "satellite", why: `names a place (${place.name})`, place, props: {
+    place: cut(place.name.toUpperCase(), 40), coords: `${Math.abs(place.lat).toFixed(4)}° ${place.lat >= 0 ? "N" : "S"}   ${Math.abs(place.lon).toFixed(4)}° ${place.lon >= 0 ? "E" : "W"}`,
+    label: cut((src ?? headline(text, 40)).toUpperCase(), 40), reading: cut(m[0] ? money(m[0].value) : place.name, 24), note: cut(src ? `Source: ${src}` : "", 60) } };
+}
+
+/** Pick a scene for a beat from what it says, and fill the scene's text from the beat. */
+export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?: string; year?: number; channel?: string; index?: number } = { look: LOOKS["documentary-gold"] }): PlannedBeat {
+  const look = ctx.look, m = moneyIn(text), share = shareIn(text), years = yearsIn(text), src = sourceIn(text), nums = numbersIn(text), place = placeIn(text.replace(/\baccording to [^,.]*/i, ""));
+  const now = ctx.year ?? new Date().getFullYear();
+  const change = /\b(grew|grow|rose|rise|risen|jumped|fell|fall|dropped|from|up from|down from|ago|was|increase|decrease|doubled|went)\b/i.test(text);
+  const photo = (why: string) => photoPlan(text, look, ctx.index ?? 0, ctx.topic, why);
+  if (place) return satellitePlan(text, place);
+  if (m.length >= 2 && change) {
+    const [a, b] = m, ca = cardValue(a.value), cb = cardValue(b.value);
+    // the older figure goes first: "a year ago it was X" usually comes second in the sentence
+    const [x, y] = /\b(ago|was|from)\b/i.test(text.slice(text.indexOf(b.text))) && !/\bfrom\b/i.test(text.slice(0, text.indexOf(b.text))) ? [b, a] : [a, b];
+    const [cx, cy] = x === a ? [ca, cb] : [cb, ca];
+    const d = y.value - x.value, cd = cardValue(Math.abs(d));
+    if (look.change === "news" && cx.unit === cy.unit) return { scene: "news", why: "a before-and-after amount", props: {
+      tab: cut((ctx.topic ?? "THE NUMBER").toUpperCase(), 24), headline: cut(text.replace(/[.!?]+$/, ""), 80), sub: "",
+      a: { label: years[0] ? String(years[0]) : "BEFORE", value: cx.value, prefix: "$", unit: cx.unit }, b: { label: years[1] ? String(years[1]) : "NOW", value: cy.value, prefix: "$", unit: cy.unit },
+      decimals: cx.decimals, delta: cut(`${d >= 0 ? "+" : "−"} $${cd.value}${cd.unit}`, 20), source: src ? cut(`SOURCE: ${src.toUpperCase()}`, 46) : "", bug: cut((ctx.channel ?? "").toUpperCase(), 20) } };
+    return { scene: "counter", why: "a before-and-after amount", props: { from: x.value, to: y.value, prefix: "$", label: cut((src ?? labelOf(text, ctx.topic)).toUpperCase(), 80), rate: cut(`${d >= 0 ? "+" : "−"} ${money(Math.abs(d))}`, 60), note: "" } };
+  }
+  const range = text.match(/\bfrom (\d[\d,]*) to (\d[\d,]*)\b/i);
+  if (range && !m.length) {
+    const a = Number(range[1].replace(/,/g, "")), b = Number(range[2].replace(/,/g, ""));
+    return { scene: "news", why: "a range of values", props: { tab: cut((ctx.topic ?? "THE RANGE").toUpperCase(), 24), headline: cut(text.replace(/[.!?]+$/, ""), 80), sub: "",
+      a: { label: "LOWEST", value: a, prefix: "", unit: "" }, b: { label: "HIGHEST", value: b, prefix: "", unit: "" }, decimals: 0, delta: cut(`${(b - a).toLocaleString("en-US")} POINTS`, 20), source: src ? cut(`SOURCE: ${src.toUpperCase()}`, 46) : "", bug: cut((ctx.channel ?? "").toUpperCase(), 20) } };
+  }
+  if (src && nums.length + m.length >= 2 && ctx.prev !== "record") {
+    const vals = [...m.map((x) => ({ v: x.text, at: text.indexOf(x.text) })), ...nums.map((n) => ({ v: n.toLocaleString("en-US"), at: text.search(new RegExp(`\\b${n.toLocaleString("en-US").replace(/[.,]/g, "\\$&")}\\b`)) }))].sort((a, b) => a.at - b.at).slice(0, 4);
+    const rows = vals.map((x, i) => ({ k: cut(text.slice(i ? vals[i - 1].at + vals[i - 1].v.length : 0, x.at).replace(/^[\s,;:.]+|[\s,;:]+$/g, "").split(/\s+/).slice(-5).join(" ") || "Figure", 46), v: cut(x.v, 24) }));
+    return { scene: "record", why: `a sourced figure (${src})`, props: { title: cut(src, 60), source: cut(`SOURCE · ${src.toUpperCase()}`, 70), date: years[0] ? `RECORD YEAR  ${years[0]}` : "", rows, highlight: rows.length - 1, foot: "Transcription of the published figures" } };
+  }
+  if (m.length && m[0].value >= 100) {
+    if (ctx.prev === "counter" && look.photos.length) return photo("a second amount in a row: a picture instead");
+    return { scene: "counter", why: "a dollar amount", props: { from: Math.round(m[0].value * 0.97), to: m[0].value, prefix: "$", label: cut(labelOf(text, ctx.topic).toUpperCase(), 80), rate: "", note: src ? cut(`Source: ${src}`, 140) : "" } };
+  }
+  if (share !== null && share > 0 && share < 100) return { scene: "bars", why: "a share of a whole", props: {
+    title: cut(headline(text, 60), 60), parts: [{ label: cut(shareLabel(text, labelOf(text, "This share")), 40), value: `${share}%`, pct: share }, { label: "Everything else", value: `${Math.round((100 - share) * 10) / 10}%`, pct: 100 - share }] } };
+  if (years.length >= 2) {
+    const first = Math.min(...years), span = Math.max(10, Math.round((now - first) * 1.08));
+    return { scene: "timeline", why: "several years", props: { span, marks: years.filter((y) => y !== first).slice(0, 7).map((y) => ({ ago: now - y, label: String(y) })), end: String(first) } };
+  }
+  return photo(years.length ? "a moment in history" : "no number or place: an archive picture");
+}
+
+// ---- building ---------------------------------------------------------------------------------------------
+
+export const voiceOk = (v: string) => /^[a-z]{2}_[a-z]+$/.test(v);
+const SCENES = Object.keys(CARTRIDGE) as [Scene, ...Scene[]];
+/** What make_documentary takes, for the REST route and the MCP tool alike. */
+export const DocShape = z.object({
+  title: z.string().min(1).max(120).describe("the film's title (also the closing card and the fallback picture search)"),
+  script: z.string().max(20000).optional().describe("the narration: plain paragraphs, or a written script whose NARRATOR blocks are read"),
+  beats: z.array(z.object({
+    text: z.string().min(1).max(400).describe("words spoken in this beat (one or more whole sentences, or a clause ending at a comma)"),
+    scene: z.enum(SCENES).optional(), cartridgeId: z.string().optional(), props: z.record(z.string(), z.unknown()).optional(),
+    imageQuery: z.string().max(120).optional(), imageAssetId: z.string().optional(),
+    place: z.object({ name: z.string().max(40), lat: z.number().min(-85).max(85), lon: z.number().min(-180).max(180) }).optional(),
+  })).max(80).optional().describe("your own beat plan, spoken in order; replaces script. Leave scene out to let the built-in picker choose"),
+  look: z.enum(Object.keys(LOOKS) as [string, ...string[]]).default("documentary-gold"),
+  aspect: z.enum(["16:9", "9:16"]).optional().describe("defaults to the look's shape"),
+  voice: z.string().regex(/^[a-z]{2}_[a-z]+$/).default("am_michael").describe("a local Kokoro voice: am_michael, am_adam, af_heart, af_bella, bm_george, bf_emma…"),
+  speed: z.number().min(0.7).max(1.4).optional(), channel: z.string().max(20).optional().describe("channel name for the news bug and the closing card"),
+  music: z.enum([...find.MUSIC_MOODS, "none"]).optional().describe("mood of the music bed (defaults to the look's)"), endCard: z.boolean().default(true),
+});
+export const DocArgs = DocShape.refine((a) => a.script?.trim() || a.beats?.length, "give a script or beats");
+export interface DocInput {
+  title: string; script?: string; voice?: string; speed?: number; look?: string; aspect?: "16:9" | "9:16"; channel?: string;
+  /** your own beat plan: each beat is spoken in order; give scene or cartridgeId (+props) and optionally imageQuery, imageAssetId or place */
+  beats?: { text: string; scene?: Scene; cartridgeId?: string; props?: Record<string, unknown>; imageQuery?: string; imageAssetId?: string; place?: { name: string; lat: number; lon: number } }[];
+  music?: find.Mood | "none"; endCard?: boolean;
+}
+
+/** Arguments for creating the project a documentary is built in. */
+export function docProjectArgs(projectId: string, a: DocInput) {
+  const look = LOOKS[a.look ?? "documentary-gold"];
+  if (!look) throw new Error(`unknown look "${a.look}". Available: ${Object.keys(LOOKS).join(", ")}`);
+  const tall = (a.aspect ?? look.aspect) === "9:16";
+  return { projectId, title: a.title.slice(0, 80), blueprint: tall ? "short" as const : "documentary" as const, stylePack: "noir-doc", styleTokens: look.tokens, soundPalette: "none", topic: a.title.slice(0, 500), script: (a.script ?? a.beats?.map((b) => b.text).join("\n\n") ?? "").slice(0, 20000), ...(tall ? { width: 1080, height: 1920 } : {}) };
+}
+
+export interface DocReport {
+  projectId: string; durationSec: number; look: string; voice: string;
+  beats: { shotId: string; startSec: number; endSec: number; text: string; scene: Scene | string; cartridgeId: string; why: string }[];
+  music?: { title: string; credit: string }; check: { ok: boolean; errors: string[] }; selfCheck: { shotId: string; ok: boolean; mean: number; std: number; fixed?: string }[];
+  stills: string; credits: string; notes: string[];
+}
+
+type Step = (step: string, summary?: string) => void;
+/** The voice seam: tests replace speak with a stub that writes a silent WAV. */
+export const voice = { speak: undefined as undefined | ((lines: string[], out: string, o: object) => Promise<{ durationSec: number; lines?: [number, number][] } | null>) };
+
+/** Build a documentary into an existing (empty) project. Steps report progress; the result says what was made and checked. */
+export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: string; step?: Step; selfCheck?: boolean } = {}): Promise<DocReport> {
+  const by = o.by ?? "documentary", step = o.step ?? (() => {}), notes: string[] = [];
+  const look = LOOKS[a.look ?? "documentary-gold"];
+  if (!look) throw new Error(`unknown look "${a.look}"`);
+  const vo = a.voice ?? "am_michael";
+  if (!voiceOk(vo)) throw new Error(`"${vo}" is not a voice name (like am_michael or af_heart)`);
+  const p0 = await load(projectId), fps = p0.config.fps, W = p0.config.width, H = p0.config.height;
+  const lines = a.beats?.length ? a.beats.map((b) => b.text.trim()).filter(Boolean) : sentences(a.script ?? "");
+  if (!lines.length) throw new Error("The script has nothing to say.");
+  if (lines.join(" ").length > 20000) throw new Error("The script is too long for one film (20,000 characters at most).");
+
+  // 1. voice: each sentence (or each beat of your plan) is its own line, so we know exactly when it is spoken
+  step("voice", `${lines.length} lines`);
+  // a short breath between sentences, a longer one between paragraphs; a plan's mid-sentence beats run on
+  const gaps = a.beats?.length ? lines.map((l) => (/[.!?]["”’)]?$/.test(l) ? 0.35 : 0.12)) : paragraphs(a.script ?? "").flatMap((ps) => ps.map((_, j) => (j === ps.length - 1 ? 0.6 : 0.3)));
+  const v = await ops.makeVoiceover(projectId, { script: "", lines, voice: vo, speed: a.speed, gaps, speak: voice.speak }, by);
+  const LEAD = 0.5;
+  await ops.updateClip(projectId, v.assetId, { startFrame: Math.round(LEAD * fps) }, { by, record: false });
+  const spans = v.spans ?? spreadEvenly(lines, v.durationSec);
+  const words = ((await load(projectId)).assets[v.assetId]?.transcript ?? []) as Word[];
+  const units = lines.map((t, i) => ({ text: t, start: spans[i][0], end: spans[i][1] }));
+  let beats: Beat[];
+  if (a.beats?.length) beats = units.map((u) => ({ ...u }));
+  else beats = splitBeats(units, words);
+  // each beat runs from just before its first word to just before the next beat's first word
+  const tEnd = LEAD + v.durationSec + 0.4;
+  const starts = beats.map((b, i) => (i === 0 ? 0 : Math.max(0, LEAD + b.start - 0.12)));
+
+  // 2. scenes
+  step("plan", `${beats.length} beats`);
+  const plans: PlannedBeat[] = [];
+  beats.forEach((b, i) => {
+    const mine = a.beats?.[i];
+    const auto = pickScene(b.text, { look, prev: plans[i - 1]?.scene, topic: a.title, channel: a.channel, index: i });
+    if (!mine) { plans.push(auto); return; }
+    // what the plan asks for: a scene, a ready-made cartridge, a place (a satellite dive) or a picture
+    const sceneOfCart = (Object.keys(CARTRIDGE) as Scene[]).find((k) => CARTRIDGE[k] === mine.cartridgeId);
+    const want = mine.scene ?? sceneOfCart ?? (mine.place ? "satellite" : mine.imageQuery || mine.imageAssetId ? "evidence" : undefined);
+    let base = auto;
+    if (want && want !== auto.scene) {
+      if (want === "evidence") base = photoPlan(b.text, look, i, a.title, "your plan");
+      else if (want === "satellite" && mine.place) base = satellitePlan(b.text, mine.place);
+      else if (want === "title") base = { scene: "title", props: { title: headline(b.text, 60), subtitle: "" }, why: "your plan" };
+      else if (mine.props) base = { scene: want, props: {}, why: "your plan" };
+      else notes.push(`beat ${i + 1}: a ${want} scene needs props; kept the ${auto.scene} scene`);
+    }
+    const custom = mine.cartridgeId && !sceneOfCart; // any other cartridge: only the plan's own props
+    plans.push({ ...base, ...pick(mine), ...(mine.cartridgeId ? { cartridgeId: mine.cartridgeId } : {}),
+      props: custom ? { ...(mine.props ?? {}) } : { ...base.props, ...(mine.props ?? {}) }, why: want || mine.props ? "your plan" : base.why });
+  });
+
+  // 3. pictures, plates and music
+  step("assets", "finding free pictures");
+  const used = new Set<string>(), queryCache = new Map<string, find.Found[]>(), plateCache = new Map<string, { assetId: string; source: string }[]>();
+  const pictures: string[] = []; // every picture asset in the film, to fall back on
+  const findPicture = async (query: string | undefined, skip = 0): Promise<{ assetId: string; tag: string } | null> => {
+    for (const q of [query, a.title].filter(Boolean) as string[]) {
+      if (!queryCache.has(q)) queryCache.set(q, await find.findImages(q, { limit: 10 }).then((r) => { if (r.skipped.length) notes.push(...r.skipped.map((s) => `image search: ${s}`)); return r.results; }).catch((e) => { notes.push(`image search failed: ${e.message}`); return []; }));
+      const ok = queryCache.get(q)!.filter((f) => !used.has(f.url) && (f.width ?? 2000) >= 1000 && (f.height ?? 1000) >= 500 && !/\.png/i.test(f.url));
+      for (const f of ok.slice(skip)) {
+        used.add(f.url);
+        try {
+          const r = await find.addFoundImage(projectId, f, by);
+          pictures.push(r.assetId);
+          return { assetId: r.assetId, tag: cut(`PHOTO · ${{ wikimedia: "WIKIMEDIA COMMONS", loc: "LIBRARY OF CONGRESS", nasa: "NASA" }[f.source]}`, 48) };
+        } catch (e) { notes.push(`skipped a picture: ${e instanceof Error ? e.message : e}`); }
+      }
+    }
+    return null;
+  };
+  for (const [i, pl] of plans.entries()) {
+    if (pl.scene === "satellite" && pl.place && !(pl.props.plates as string[] | undefined)?.length) {
+      const key = `${pl.place.lat},${pl.place.lon}`;
+      if (!plateCache.has(key)) {
+        const r = await find.addSatellitePlates(projectId, { ...pl.place, width: W, height: H }, by);
+        notes.push(...r.dropped.map((d) => `satellite: ${d}`));
+        plateCache.set(key, r.plates);
+      }
+      const all = plateCache.get(key)!, dur = (i + 1 < beats.length ? starts[i + 1] : tEnd) - starts[i];
+      if (all.length >= 2) {
+        const n = Math.max(2, Math.min(all.length, Math.round(dur / 1.3)));
+        // a second visit to the same place starts lower
+        const from = [...plans.slice(0, i)].some((q) => q.place && `${q.place.lat},${q.place.lon}` === key) ? Math.max(0, all.length - n) : 0;
+        const use = all.slice(from, from + n), ALT = [20000, 3000, 160, 22, 5];
+        pl.props.plates = use.map((x) => x.assetId);
+        pl.props.credit = `Imagery: ${[...new Set(use.map((x) => x.source.replace("NASA GIBS ", "NASA ")))].join(" · ")}`;
+        pl.props.altFrom = ALT[from] ?? 20000; pl.props.altTo = Math.round((ALT[from + n - 1] ?? 5) * 0.6);
+      } else plans[i] = photoPlan(beats[i].text, look, i, a.title, "no satellite imagery for this place: a picture instead");
+    }
+    const q = plans[i];
+    if (q.scene === "evidence" && !q.props.assetId) {
+      const got = q.imageAssetId ? { assetId: q.imageAssetId, tag: "PHOTO" } : await findPicture(q.imageQuery);
+      if (got) Object.assign(q.props, { assetId: got.assetId, tag: q.props.tag ?? got.tag });
+    }
+  }
+  // a picture scene with no picture borrows one already in the film, or becomes a title card
+  for (const [i, pl] of plans.entries()) if (pl.scene === "evidence" && !pl.props.assetId) {
+    if (pictures.length) pl.props.assetId = pictures[i % pictures.length];
+    else Object.assign(pl, { scene: "title", props: { title: headline(beats[i].text, 60), subtitle: "" }, why: "no picture found: a title card" });
+  }
+  let music: DocReport["music"];
+  if (a.music !== "none") {
+    try {
+      const m = await find.addMusic(projectId, { mood: a.music ?? look.mood }, by);
+      const len = Math.round(tEnd * fps) + (a.endCard === false ? 0 : 3 * fps), each = Math.max(fps, Math.floor(m.durationSec * fps) - fps);
+      for (let at = 0, n = 1; at < len; at += each, n++) await ops.addMediaClip(projectId, { track: "audio", clipId: `music-bed-${n}`, assetId: m.assetId, startFrame: at, durationFrames: Math.min(each, len - at), volume: 0.5, role: "music" }, { by, record: false });
+      music = { title: m.title, credit: m.credit };
+    } catch (e) { notes.push(`no music: ${e instanceof Error ? e.message : e}`); }
+  }
+  await find.addCredits(projectId, [{ assetId: v.assetId, kind: "voice", title: "Narration", author: `Kokoro (${vo}), generated on this computer`, licence: "Apache-2.0 model", source: "", credit: `Narration: Kokoro text-to-speech, voice ${vo}, made locally` }]);
+
+  // 4. shots
+  step("shots", `${plans.length} shots`);
+  const shotIds = plans.map((_, i) => `doc-${String(i + 1).padStart(2, "0")}`);
+  const frameAt = (t: number) => Math.round(t * fps);
+  for (const [i, pl] of plans.entries()) {
+    const s = frameAt(starts[i]), e = frameAt(i + 1 < plans.length ? starts[i + 1] : tEnd);
+    await insert(projectId, shotIds[i], pl, s, e - s, by);
+  }
+  if (a.endCard !== false) {
+    shotIds.push("doc-end");
+    plans.push({ scene: "title", props: { title: a.title.slice(0, 120), subtitle: a.channel ?? "" }, why: "closing title" });
+    await insert(projectId, "doc-end", plans.at(-1)!, frameAt(tEnd), 3 * fps, by);
+  }
+  if (look.captions) await ops.setCaptions(projectId, { enabled: true, style: "pop", wordsPerLine: 3 }, { by, record: false });
+
+  // 5. checks: the HyperFrames check, then stills of every shot measured for black or empty frames, with fixes
+  step("check", "checking every shot");
+  const c = await ops.checkProject(projectId);
+  const errors = c.findings.filter((f: any) => f.severity === "error").map((f: any) => `${f.code ?? ""} ${f.message ?? ""} ${f.selector ?? ""}`.trim().slice(0, 240));
+  const selfCheck: DocReport["selfCheck"] = [];
+  let stills = "";
+  if (o.selfCheck !== false) {
+    const bad = new Set(shotIds.filter((id) => errors.some((e) => e.includes(`#${id}-`))));
+    for (let round = 0; round < 3; round++) {
+      const res = await measure(projectId, shotIds, tall(W, H));
+      stills = res.sheet;
+      for (const r of res.shots) if (!r.ok) bad.add(r.shotId);
+      if (round === 0) selfCheck.push(...res.shots);
+      else for (const r of res.shots) { const x = selfCheck.find((y) => y.shotId === r.shotId)!; if (x.fixed) Object.assign(x, { ok: r.ok, mean: r.mean, std: r.std }); }
+      if (!bad.size || round === 2) break;
+      // fix: a picture scene gets another picture; anything else becomes a picture scene; the last resort is a title card
+      for (const id of bad) {
+        const i = shotIds.indexOf(id), pl = plans[i], beat = beats[i] ?? { text: a.title };
+        const next = round === 0 && pl.scene !== "title" ? await findPicture(pl.imageQuery ?? searchWords(beat.text)) : null;
+        const fixed: PlannedBeat = next ? photoPlan(beat.text, look, i, a.title) : { scene: "title", props: { title: headline(beat.text, 60), subtitle: "" }, why: "" };
+        if (next) Object.assign(fixed.props, { assetId: next.assetId, tag: next.tag });
+        const m = selfCheck.find((x) => x.shotId === id);
+        plans[i] = { ...fixed, why: `self-check: the ${pl.scene} shot looked ${m && m.mean < 12 ? "black" : m ? "empty" : "broken"}, swapped` };
+        const sh = (await load(projectId)).tracks.animation.find((x) => x.id === id)!;
+        await insert(projectId, id, plans[i], sh.startFrame, sh.durationFrames, by);
+        const rec = selfCheck.find((x) => x.shotId === id);
+        if (rec) rec.fixed = plans[i].scene === "title" ? "title card" : "new picture";
+      }
+      bad.clear();
+    }
+  }
+  const after = errors.length ? await ops.checkProject(projectId) : c;
+  const p = await load(projectId);
+  step("done");
+  return {
+    projectId, durationSec: +(projectEndFrame(p) / fps).toFixed(2), look: a.look ?? "documentary-gold", voice: vo,
+    beats: plans.map((pl, i) => ({ shotId: shotIds[i], startSec: +(p.tracks.animation.find((x) => x.id === shotIds[i])!.startFrame / fps).toFixed(2), endSec: +((p.tracks.animation.find((x) => x.id === shotIds[i])!.startFrame + p.tracks.animation.find((x) => x.id === shotIds[i])!.durationFrames) / fps).toFixed(2), text: beats[i]?.text ?? "", scene: pl.scene, cartridgeId: pl.cartridgeId ?? CARTRIDGE[pl.scene], why: pl.why })),
+    music, check: { ok: after.ok, errors: after.findings.filter((f: any) => f.severity === "error").map((f: any) => `${f.code ?? ""} ${f.message ?? ""}`.slice(0, 240)) },
+    selfCheck, stills, credits: join(projectDir(projectId), "CREDITS.md"), notes: [...new Set(notes)].slice(0, 30),
+  };
+}
+
+const tall = (w: number, h: number) => h > w;
+const pick = (b: NonNullable<DocInput["beats"]>[number]) => Object.fromEntries(Object.entries({ imageQuery: b.imageQuery, imageAssetId: b.imageAssetId, place: b.place }).filter(([, v]) => v !== undefined));
+function spreadEvenly(lines: string[], total: number): [number, number][] {
+  const chars = lines.reduce((s, l) => s + l.length, 0);
+  let t = 0;
+  return lines.map((l) => { const d = (total * l.length) / chars; const r: [number, number] = [t, t + d * 0.9]; t += d; return r; });
+}
+
+async function insert(projectId: string, shotId: string, pl: PlannedBeat, startFrame: number, durationFrames: number, by: string) {
+  const cartridgeId = pl.cartridgeId ?? CARTRIDGE[pl.scene];
+  const props = Object.fromEntries(Object.entries(pl.props).filter(([, v]) => v !== undefined));
+  try { await ops.insertCartridge(projectId, { shotId, cartridgeId, startFrame, durationFrames, props }, { by, record: false }); }
+  catch (e) {
+    // props the cartridge refuses (too long, wrong shape): keep the beat on screen as a title card rather than fail the film
+    await ops.insertCartridge(projectId, { shotId, cartridgeId: "title-card", startFrame, durationFrames, props: { title: cut(String(props.heading ?? props.title ?? props.headline ?? "…"), 120) || "…" } }, { by, record: false });
+    pl.why += ` (${cartridgeId} refused its settings: ${e instanceof Error ? e.message.slice(0, 120) : e})`;
+    pl.scene = "title"; delete pl.cartridgeId;
+  }
+}
+
+/** Stills from the middle of every shot in one browser run; a frame is bad if it is near-black or nearly flat. */
+async function measure(projectId: string, shotIds: string[], isTall: boolean) {
+  const p = await load(projectId), fps = p.config.fps;
+  const shots = shotIds.map((id) => p.tracks.animation.find((x) => x.id === id)!);
+  const frames = shots.flatMap((s) => [0.4, 0.75].map((f) => s.startFrame + Math.round(f * s.durationFrames)));
+  const out = join(projectDir(projectId), "stills", "documentary");
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+  const files = await withProject(projectId, () => snapshotFrames(buildDir(projectId), fps, frames, out));
+  const stats = await Promise.all(files.map((f) => find.imageStats(f)));
+  const res = shots.map((s, i) => {
+    const two = stats.slice(i * 2, i * 2 + 2);
+    const mean = Math.round(Math.min(...two.map((x) => x.mean))), std = Math.round(Math.min(...two.map((x) => x.std)));
+    return { shotId: s.id, ok: !(mean < 12 && std < 10) && std >= 7, mean, std };
+  });
+  const sheet = join(projectDir(projectId), "stills", "documentary-sheet.jpg");
+  const pick1 = files.filter((_, i) => i % 2 === 0);
+  const cols = isTall ? 8 : 5, w = isTall ? 216 : 384, h = isTall ? 384 : 216;
+  await run("ffmpeg", ["-v", "error", "-y", ...pick1.flatMap((f) => ["-i", f]), "-filter_complex",
+    pick1.map((_, i) => `[${i}:v]scale=${w}:${h}[v${i}]`).join(";") + ";" + (pick1.length === 1 ? "[v0]null" : pick1.map((_, i) => `[v${i}]`).join("") + `xstack=inputs=${pick1.length}:layout=${pick1.map((_, i) => `${(i % cols) * w}_${Math.floor(i / cols) * h}`).join("|")}:fill=gray`), "-frames:v", "1", sheet]).catch(() => {});
+  return { shots: res, sheet };
+}
+
+// ---- background runs for the web editor -------------------------------------------------------------------
+
+export interface DocRun { id: string; projectId: string; kind: "documentary"; state: "running" | "done" | "error"; step: string; steps: { step: string; summary?: string }[]; report?: DocReport; error?: string; exportJobId?: string }
+const runs = new Map<string, DocRun>();
+export const getRun = (id: string) => runs.get(id);
+
+/** Start a build in the background; the web editor follows it at GET /documentary/:runId. */
+export function startDocumentary(projectId: string, a: DocInput, o: { by?: string; then?: (r: DocReport) => Promise<string | undefined> } = {}) {
+  const r: DocRun = { id: `doc-${Math.random().toString(36).slice(2, 10)}`, projectId, kind: "documentary", state: "running", step: "voice", steps: [] };
+  runs.set(r.id, r);
+  const emit = () => events.emit("job", { ...r });
+  const done = makeDocumentary(projectId, a, { by: o.by, step: (step, summary) => { r.step = step; r.steps.push({ step, summary }); emit(); } })
+    .then(async (rep) => { r.report = rep; r.exportJobId = await o.then?.(rep); r.state = "done"; emit(); return r; })
+    .catch((e) => { r.state = "error"; r.error = e instanceof Error ? e.message : String(e); emit(); return r; });
+  return { run: r, done };
+}

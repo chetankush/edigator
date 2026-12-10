@@ -250,10 +250,54 @@ async function homeView() {
   shell("#/", hero,
     el("div", { class: "page-head" }, el("h2", {}, "Projects"), el("div", { class: "grow" }),
       projects.length ? el("label", { class: "search" }, icon("search", 16), search) : null,
+      el("button", { class: "btn", onclick: () => documentaryDialog() }, icon("film", 16), "Make a documentary"),
       el("button", { class: "btn primary", onclick: () => comboBuilder(cat) }, icon("plus", 16), "New video")),
     el("h2", { class: "page-sub" }, projects.length ? "Start from a type" : "Make your first video"),
     el("div", { class: "type-row" }, typeCards),
     projects.length ? [el("h2", { class: "page-sub" }, "Recent"), grid] : el("p", { class: "muted", style: { marginTop: "28px" } }, "Pick a type above, or type an idea and your AI agent builds it with you."));
+}
+
+/** A script in, a documentary out: voice, shots, free pictures, music and credits, all made on this computer. */
+async function documentaryDialog() {
+  const looks = await api("GET", "/documentary/looks").catch((e) => { toast(e.message, "err"); return null; });
+  if (!looks) return;
+  const title = el("input", { type: "text", maxlength: 120, placeholder: "What is a credit score?" });
+  const script = el("textarea", { rows: 9, maxlength: 20000, placeholder: "Paste the narration. Plain paragraphs work, or a script with NARRATOR blocks. Write numbers as digits ($40.8 trillion, 35%, 1946) so they become graphics." });
+  const look = el("fieldset", { class: "choice" }, el("legend", {}, "Look"), looks.map((l, i) => el("label", {}, el("input", { type: "radio", name: "doc-look", value: l.id, checked: i === 0 }), el("span", {}, el("b", {}, l.title), el("small", {}, l.blurb)))));
+  const shape = el("select", { "aria-label": "Shape" }, [["", "The look's shape"], ["16:9", "Wide 16:9 (YouTube)"], ["9:16", "Vertical 9:16 (Shorts)"]].map(([v, t]) => el("option", { value: v }, t)));
+  const voice = el("select", { "aria-label": "Voice" }, [["am_michael", "Michael (calm, US)"], ["am_adam", "Adam (US)"], ["af_heart", "Heart (US)"], ["af_bella", "Bella (US)"], ["bm_george", "George (UK)"], ["bf_emma", "Emma (UK)"]].map(([v, t]) => el("option", { value: v }, t)));
+  const channel = el("input", { type: "text", maxlength: 20, placeholder: "Optional" });
+  const exp = el("input", { type: "checkbox" });
+  const go = el("button", { class: "btn primary", onclick: async () => {
+    if (!title.value.trim() || !script.value.trim()) return toast("Give it a title and a script", "err");
+    go.disabled = true;
+    try {
+      const run = await api("POST", "/documentary", { title: title.value.trim(), script: script.value, look: look.querySelector("input:checked").value, voice: voice.value,
+        ...(shape.value ? { aspect: shape.value } : {}), ...(channel.value.trim() ? { channel: channel.value.trim() } : {}), export: exp.checked });
+      documentaryProgress(run);
+    } catch (e) { go.disabled = false; toast(e.message, "err"); }
+  } }, icon("spark", 16), "Make it");
+  modal("Make a documentary from a script", el("div", {},
+    field("Title", title), field("Script", script), look,
+    el("div", { class: "pair" }, field("Shape", shape), field("Voice", voice)), field("Channel name", channel, "Shown on news boards and the closing card."),
+    el("label", { class: "check" }, exp, "Make the MP4 when it's done (about 5 minutes per 40 seconds)"),
+    el("p", { class: "muted small" }, "Pictures come from Wikimedia Commons, the Library of Congress and NASA; music is Creative Commons. Every source is listed in the project's CREDITS.md.")),
+  [el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"), go]);
+}
+const DOC_STEPS = [["voice", "Recording the voice"], ["plan", "Planning a shot for every beat"], ["assets", "Finding free pictures and music"], ["shots", "Building the shots"], ["check", "Checking every shot"]];
+async function documentaryProgress(run) {
+  if (!$("#modal").open) return; // closed: it keeps working, the project appears in the list
+  const at = DOC_STEPS.findIndex(([k]) => k === run.step);
+  const done = run.state === "done";
+  modal(done ? "Your documentary is ready" : run.state === "error" ? "The documentary stopped" : "Making your documentary…", el("div", { class: "auto" },
+    el("ol", { class: "auto-steps", "aria-live": "polite" }, DOC_STEPS.map(([k, t], i) => {
+      const s = done || i < at ? "done" : run.state === "error" && i === at ? "error" : i === at ? "running" : "wait";
+      return el("li", { class: s }, el("i", { "aria-hidden": "true" }, s === "done" ? "✓" : s === "error" ? "!" : ""), el("span", { class: "grow" }, t), el("span", { class: "muted small" }, run.steps.find((x) => x.step === k)?.summary ?? ""));
+    })),
+    run.state === "error" ? el("p", { style: { color: "var(--danger)" } }, run.error) : null,
+    done ? el("p", { class: "muted small" }, `${run.report.beats.length} shots, ${Math.round(run.report.durationSec)} seconds${run.report.selfCheck.some((s) => s.fixed) ? `; ${run.report.selfCheck.filter((s) => s.fixed).length} shots were fixed after the check` : ""}.${run.exportJobId ? " The MP4 is rendering: follow it in the project." : ""}`) : el("p", { class: "muted small" }, "This takes a few minutes. You can close this; it keeps working.")),
+  done ? [el("a", { class: "btn primary", href: `#/p/${run.projectId}`, onclick: () => $("#modal").close() }, "Open the project")] : [el("button", { class: "btn", onclick: () => $("#modal").close() }, "Close")]);
+  if (run.state === "running") setTimeout(async () => documentaryProgress(await api("GET", `/documentary/${run.id}`).catch(() => run)), 3000);
 }
 
 /** One video in, one edit out: ask two things, upload, and let the agents work. */

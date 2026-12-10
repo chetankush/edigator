@@ -14,6 +14,7 @@ import { ART_STYLES } from "./art-styles.ts";
 export * from "./art-styles.ts";
 export * from "./video-types.ts";
 export { GRAPHICS_FONTS, LOOKS, MOTIONS, isGraphic } from "./youtube.ts";
+export { evidenceBoxes, placeMark } from "./doc-plates.ts";
 
 export type { Ctx } from "./util.ts";
 

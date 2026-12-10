@@ -25,9 +25,9 @@ ${o.css}`,
   });
   return { s, d, u, px, n, t, build, tall: ctx.height > ctx.width };
 }
-// the film finish: a darker edge and fine static grain, as background layers so they can never cover the text
-const GRAIN = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.09 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>`)}")`;
-const FINISH = `radial-gradient(ellipse 130% 95% at 50% 46%, transparent 50%, rgba(0,0,0,0.7) 100%), radial-gradient(ellipse 58% 46% at 50% 44%, rgba(233,185,73,0.13), transparent 72%), ${GRAIN}`;
+// The film finish: a darker edge and a faint accent glow, as background layers so they can never cover the text.
+// No SVG feTurbulence grain: the renderer paints it as opaque black. A light look sets --doc-vignette to something faint.
+const FINISH = `radial-gradient(ellipse 130% 95% at 50% 46%, transparent 50%, var(--doc-vignette, rgba(0,0,0,0.7)) 100%), radial-gradient(ellipse 58% 46% at 50% 44%, color-mix(in srgb, var(--color-accent, #e9b949) 13%, transparent), transparent 72%)`;
 const comma = (v: number) => Math.round(v).toLocaleString("en-US");
 
 // ---- doc-counter ------------------------------------------------------------------------------------
@@ -43,11 +43,11 @@ const docCounter = {
     const k = kit(ctx), { s, px } = k;
     const roll = r2(Math.max(0.8, k.d * 0.8));
     return k.build({
-      css: `#${s}-num { position: absolute; left: 0; right: 0; top: ${k.tall ? 40 : 42}%; transform: translateY(-50%); text-align: center; font-size: ${px(k.tall ? 84 : 146)}; font-weight: 700; letter-spacing: -0.015em; font-variant-numeric: tabular-nums; }
+      css: `#${s}-num { position: absolute; left: 0; right: 0; top: ${k.tall ? 40 : 42}%; transform: translateY(-50%); text-align: center; font-size: ${px(k.tall ? 72 : 146)}; font-weight: 700; letter-spacing: -0.015em; font-variant-numeric: tabular-nums; }
 #${s}-num b { color: ${gold}; font-weight: 800; }
 #${s}-lab { position: absolute; left: 8%; right: 8%; top: ${k.tall ? 49 : 55}%; text-align: center; font-size: ${px(40)}; color: ${gold}; letter-spacing: 0.1em; }
 #${s}-rate { position: absolute; left: 8%; right: 8%; top: ${k.tall ? 56 : 68}%; text-align: center; font-size: ${px(72)}; font-weight: 700; opacity: 0; }
-#${s}-note { position: absolute; left: 6%; right: 6%; bottom: 8%; font-size: ${px(28)}; color: ${dim}; opacity: 0; }`,
+#${s}-note { position: absolute; left: ${k.tall ? 10 : 6}%; right: ${k.tall ? 10 : 6}%; bottom: ${k.tall ? 22 : 8}%; font-size: ${px(28)}; color: ${dim}; opacity: 0; }`,
       body: `<p id="${s}-num">${esc(p.prefix)}<b>${comma(p.from).split(",")[0]}</b>${comma(p.from).slice(comma(p.from).indexOf(","))}</p><p id="${s}-lab">${esc(p.label)}</p>${p.rate ? `<p id="${s}-rate">${esc(p.rate)}</p>` : ""}${p.note ? `<p id="${s}-note">${esc(p.note)}</p>` : ""}`,
       script: [
         `const c = { v: ${p.from} }, num = document.getElementById("${s}-num");`,
@@ -67,15 +67,15 @@ const docDots = {
   props: z.object({ one: z.string().max(24).default("$1,000"), thousand: z.string().max(24).default("$1 million"), sand: z.string().max(24).default("$1 billion") }),
   render(p: any, ctx: Ctx) {
     const k = kit(ctx), { s, px } = k;
-    const cols = k.tall ? 25 : 40, rows = 1000 / cols, cell = k.tall ? 38 : 25;
+    const cols = k.tall ? 25 : 40, rows = 1000 / cols, cell = k.tall ? 30 : 25, top = k.tall ? 40 : 46;
     const dots = Array.from({ length: cols * rows }, (_, i) => `<i class="${s}-d" id="${s}-d${i}"></i>`).join("");
     const a = k.d / 3;
     return k.build({
-      css: `#${s}-one { position: absolute; left: 50%; top: 46%; width: ${px(26)}; height: ${px(26)}; margin: ${px(-13)} 0 0 ${px(-13)}; border-radius: 50%; background: ${gold}; }
-#${s}-grid { position: absolute; left: 50%; top: 46%; width: ${px(cols * cell)}; height: ${px(rows * cell)}; margin: ${px(-rows * cell / 2)} 0 0 ${px(-cols * cell / 2)}; display: grid; grid-template-columns: repeat(${cols}, 1fr); opacity: 0; }
+      css: `#${s}-one { position: absolute; left: 50%; top: ${top}%; width: ${px(26)}; height: ${px(26)}; margin: ${px(-13)} 0 0 ${px(-13)}; border-radius: 50%; background: ${gold}; }
+#${s}-grid { position: absolute; left: 50%; top: ${top}%; width: ${px(cols * cell)}; height: ${px(rows * cell)}; margin: ${px(-rows * cell / 2)} 0 0 ${px(-cols * cell / 2)}; display: grid; grid-template-columns: repeat(${cols}, 1fr); opacity: 0; }
 .${s}-d { width: ${px(cell * 0.45)}; height: ${px(cell * 0.45)}; border-radius: 50%; background: ${gold}; place-self: center; display: block; opacity: 0; }
 #${s}-sand { position: absolute; inset: 0; opacity: 0; background-image: radial-gradient(circle, ${gold} 0 ${px(1.6)}, transparent ${px(2)}); background-size: ${px(7)} ${px(7)}; }
-.${s}-lab { position: absolute; left: 6%; right: 6%; bottom: ${k.tall ? 24 : 12}%; text-align: center; font-size: ${px(70)}; font-weight: 700; z-index: 3; text-shadow: 0 ${px(3)} ${px(24)} #000; opacity: 0; }`,
+.${s}-lab { position: absolute; left: 6%; right: 6%; bottom: ${k.tall ? 20 : 12}%; text-align: center; font-size: ${px(70)}; font-weight: 700; z-index: 3; text-shadow: 0 ${px(3)} ${px(24)} #000; opacity: 0; }`,
       body: `<div id="${s}-sand"></div><div id="${s}-one"></div><div id="${s}-grid">${dots}</div><p class="${s}-lab" id="${s}-l0">${esc(p.one)}</p><p class="${s}-lab" id="${s}-l1">${esc(p.thousand)}</p><p class="${s}-lab" id="${s}-l2">${esc(p.sand)}</p>`,
       script: [
         `tl.fromTo("#${s}-one", { opacity: 0 }, { opacity: 1, duration: 0.4 }, 0);`,
@@ -208,7 +208,8 @@ const docLine = {
   }),
   render(p: any, ctx: Ctx) {
     const k = kit(ctx), { s, px } = k;
-    const W = 1000, H = 520, L = 60, B = 40;
+    // tall frames get a narrower, taller chart so its axis labels still land at 28 px or more
+    const W = k.tall ? 620 : 1000, H = k.tall ? 700 : 520, L = 60, B = 40;
     const xs = p.points.map((q: number[]) => q[0]), x0 = Math.min(...xs), x1 = Math.max(...xs);
     const yMax = p.yMax ?? Math.ceil(Math.max(...p.points.map((q: number[]) => q[1])) / 20) * 20;
     const X = (x: number) => r2(L + ((x - x0) / (x1 - x0)) * (W - L - 20)), Y = (y: number) => r2(H - B - (y / yMax) * (H - B - 20));

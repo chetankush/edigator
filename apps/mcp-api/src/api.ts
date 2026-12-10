@@ -6,6 +6,7 @@ import { ART_STYLES, LIBRARY_ENHANCE, LIBRARY_GENERAL, LIBRARY_SOURCE, artStyle,
 import * as access from "./access.ts";
 import * as accounts from "./accounts.ts";
 import * as auto from "./autopilot.ts";
+import * as doc from "./documentary.ts";
 import type { Brain } from "./agents.ts";
 import * as ops from "./ops.ts";
 import { HOME, events, projectDir, readStacks } from "./store.ts";
@@ -119,7 +120,22 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
     if (req.body?.autoEdit !== false) for (const s of out.shorts) await auto.startAuto(s.projectId, { pace: "fast", graphics: false }, { who: who(res) });
     return out;
   }));
-  r.post("/projects/:id/voiceover", wrap(async (req) => ops.makeVoiceover(id(req), req.body ?? {}, by)));
+  r.post("/projects/:id/voiceover", wrap(async (req) => ops.makeVoiceover(id(req), { script: String(req.body?.script ?? ""), voice: req.body?.voice, speed: req.body?.speed, gapSec: req.body?.gapSec }, by)));
+  // a whole documentary from a script, in a new project; follow it at GET /documentary/:runId
+  r.get("/documentary/looks", wrap(async () => Object.entries(doc.LOOKS).map(([lookId, l]) => ({ id: lookId, title: l.title, blurb: l.blurb, aspect: l.aspect }))));
+  r.post("/documentary", wrap(async (req, res) => {
+    const a = doc.DocArgs.parse(req.body ?? {});
+    const base = a.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+|-+$/g, "").slice(0, 36) || "documentary";
+    const p = await access.createFor(who(res), doc.docProjectArgs(`${base}-${Math.random().toString(36).slice(2, 6)}`, a), by);
+    const exp = req.body?.export === true;
+    return doc.startDocumentary(p.id, a, { by, then: exp ? async () => access.exportFor(who(res), p.id).job.id : undefined }).run;
+  }));
+  r.get("/documentary/:runId", wrap(async (_req, res) => {
+    const run = doc.getRun(String(_req.params.runId));
+    if (!run) throw new ops.NotFound("no such run");
+    access.assertOwns(who(res), run.projectId);
+    return run;
+  }));
   r.get("/pipeline", wrap(async () => { if (access.accountsOn()) throw new ops.NotFound("not found"); return auto.stats(); })); // the local owner's view of every run
 
   r.get("/jobs/:jobId", wrap(async (req, res) => {

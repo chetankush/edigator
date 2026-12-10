@@ -209,6 +209,13 @@ export async function snapshotShot(dir: string, p: ProjectManifest, shotId: stri
   return r.frames.map((f: { path: string }) => f.path);
 }
 
+/** Stills at any timeline frames in one browser run (cheaper than a snapshot per shot). */
+export async function snapshotFrames(dir: string, fps: number, frames: number[], outDir: string): Promise<string[]> {
+  const r = await hf(dir, ["snapshot", "--at", frames.map((f) => sec(f, fps)).join(","), "--no-end", "-o", outDir]);
+  if (!r.ok) throw new Error(`snapshot failed: ${JSON.stringify(r).slice(0, 1000)}`);
+  return r.frames.map((f: { path: string }) => f.path);
+}
+
 /** Render the whole project, or a frame range of it, to an MP4. */
 export async function render(dir: string, out: string, range?: { startFrame: number; endFrame: number; fps: number }, env: Record<string, string> = {}) {
   const args = ["render", "-o", out];

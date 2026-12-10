@@ -131,7 +131,7 @@ export async function detectBeats(src: string): Promise<{ bpm: number; offsetSec
 }
 
 /** Speak lines with the local Kokoro voice into a WAV. null when the model or Python isn't installed. */
-export async function speak(lines: string[], out: string, o: { voice?: string; speed?: number; gapSec?: number } = {}): Promise<{ durationSec: number } | null> {
+export async function speak(lines: string[], out: string, o: { voice?: string; speed?: number; gapSec?: number; gaps?: number[] } = {}): Promise<{ durationSec: number; lines?: [number, number][] } | null> {
   const python = process.env.EDIGATOR_PYTHON ?? join(homedir(), ".faceless-shorts/venv/bin/python");
   if (!existsSync(python)) return null;
   const spec = `${out}.json`;
