@@ -514,3 +514,10 @@ dialog::backdrop { background: rgba(5,6,10,.55); -webkit-backdrop-filter: blur(8
 .auto-stats .wide { grid-column: 1 / -1; background: var(--accent-soft); }
 .auto-stats b { font-size: 22px; font-variant-numeric: tabular-nums; }
 .auto-stats span { color: var(--muted); font-size: 12px; }
+
+/* caption style previews and the clips list */
+.cap-options { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); }
+.cap-sample { height: 46px; display: flex; align-items: center; justify-content: center; margin-bottom: 8px; border-radius: 6px; background: linear-gradient(160deg, #3b4453, #151820); overflow: hidden; white-space: nowrap; line-height: 1.1; }
+.shorts-list { padding-left: 18px; display: grid; gap: 12px; }
+.shorts-list .row { display: flex; align-items: baseline; gap: 8px; }
+.shorts-list .score { min-width: 32px; text-align: center; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line-2); font-size: 13px; }

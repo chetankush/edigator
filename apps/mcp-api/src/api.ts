@@ -114,11 +114,14 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
     (await auto.startAuto(id(req), req.body, { who: who(res), brain: req.body?.useAi === true ? await brain() : null })).run));
   r.get("/projects/:id/auto", wrap(async (req) => ({ run: auto.latestRun(id(req)) })));
   r.post("/projects/:id/shorts", wrap(async (req, res) => {
-    const out = await ops.makeShorts(id(req), req.body ?? {}, by);
+    const { autoEdit, ...opts } = req.body ?? {};
+    const out = await access.makeShortsFor(who(res), id(req), opts, by);
     // each short gets the Auto edit (pauses, fillers, captions); runs go one at a time
-    if (req.body?.autoEdit !== false) for (const s of out.shorts) await auto.startAuto(s.projectId, { pace: "fast", graphics: false }, { who: who(res) });
+    if (autoEdit !== false) for (const s of out.shorts) await auto.startAuto(s.projectId, { pace: "fast", graphics: false }, { who: who(res) });
     return out;
   }));
+  r.get("/projects/:id/shorts", wrap(async (req) => ({ shorts: (await ops.shortsOf(id(req))).map((q) => ({ projectId: q.id, ...q.config.short })) })));
+  r.post("/projects/:id/shorts/export", wrap(async (req, res) => access.exportShortsFor(who(res), id(req), Array.isArray(req.body?.projectIds) ? req.body.projectIds.map(String) : undefined)));
   r.post("/projects/:id/voiceover", wrap(async (req) => ops.makeVoiceover(id(req), req.body ?? {}, by)));
   r.get("/pipeline", wrap(async () => { if (access.accountsOn()) throw new ops.NotFound("not found"); return auto.stats(); })); // the local owner's view of every run
 

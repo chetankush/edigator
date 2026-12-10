@@ -47,7 +47,7 @@ export function parseCommand(text, { project, selected, frame, fonts, uniqueId }
   if (/^(undo|redo)\b/.test(t)) return one("POST", `/${t.slice(0, 4)}`, {}, t.startsWith("undo") ? "Undone." : "Redone.");
 
   if (/\bcaptions?\b|\bsubtitles?\b/.test(t)) {
-    const style = t.match(/\b(pop|karaoke|minimal)\b/)?.[1];
+    const style = t.match(/\b(pop|karaoke|minimal|bold|boxed|neon|clean|one-word)\b/)?.[1] ?? (/\bone word\b/.test(t) ? "one-word" : /\bbox\b/.test(t) ? "boxed" : undefined);
     const enabled = !/\b(off|no|hide|remove|without)\b/.test(t);
     return one("POST", "/captions", { enabled, ...(style && enabled ? { style } : {}) }, enabled ? `Captions on${style ? `, ${style} style` : ""}.${project.tracks.captions.words.length ? "" : " They need a transcript: import one in Media."}` : "Captions off.");
   }

@@ -52,7 +52,7 @@ export async function chunkHash(p: ProjectManifest, a: number, b: number, engine
   const overlaps = (c: { startFrame: number; durationFrames: number }) => c.startFrame < b && c.startFrame + c.durationFrames > a;
   const video = await Promise.all(p.tracks.video.filter(overlaps).map(async (c) => {
     const asset = p.assets[c.assetId];
-    return [rel(c.startFrame), c.durationFrames, c.mediaStartFrame, asset.kind, await fingerprint(asset.path), ...(c.zoom ? [c.zoom] : [])];
+    return [rel(c.startFrame), c.durationFrames, c.mediaStartFrame, asset.kind, await fingerprint(asset.path), ...(c.zoom ? [c.zoom] : []), ...(c.crop ? [c.crop] : [])];
   }));
   const shots = await Promise.all(p.tracks.animation.filter(overlaps).map(async (c) => {
     const assetIds = JSON.stringify(c.props ?? {}).match(/"assetId":"([^"]+)"/g)?.map((m) => m.slice(11, -1)) ?? [];
@@ -64,7 +64,7 @@ export async function chunkHash(p: ProjectManifest, a: number, b: number, engine
   const words = cap.enabled ? cap.words.filter((w) => w.endFrame > a - 2 * fps && w.startFrame < b + fps).map((w) => [w.text, rel(w.startFrame), rel(w.endFrame)]) : [];
   return createHash("sha256").update(JSON.stringify([
     engineVersion, p.config.fps, p.config.width, p.config.height, stylePackOf(p)?.tokens ?? null,
-    b - a, video, shots, cap.enabled ? [cap.style, cap.wordsPerLine] : null, words,
+    b - a, video, shots, cap.enabled ? [cap.style, cap.wordsPerLine, cap.emoji, "captions-v2"] : null, words,
   ])).digest("hex");
 }
 

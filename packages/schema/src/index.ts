@@ -38,7 +38,13 @@ const TimedClip = z.object({
 });
 
 // crop: fill the frame (instead of fitting the whole picture in), centred on x (0 to 1 across the picture); x2 drifts the crop there over the clip.
-export const Crop = z.object({ x: z.number().min(0).max(1), x2: z.number().min(0).max(1).optional() });
+// path: [source second, x] keys that follow a person (smart framing): held between equal keys, glided between different ones.
+// split: a screen recording in a tall frame, the picture on top and the face below (its centre fx, fy and width fw, 0 to 1 of the picture).
+export const Crop = z.object({
+  x: z.number().min(0).max(1), x2: z.number().min(0).max(1).optional(),
+  path: z.array(z.tuple([z.number().min(0), z.number().min(0).max(1)])).max(600).optional(),
+  split: z.object({ fx: z.number().min(0).max(1), fy: z.number().min(0).max(1), fw: z.number().min(0.05).max(1) }).optional(),
+});
 
 export const VideoClip = TimedClip.extend({
   assetId: Id,
@@ -74,10 +80,13 @@ export const ShotClip = TimedClip.extend({
   message: "hyperframes_html shots need htmlSource; cartridge shots need cartridgeId",
 });
 
+// pop, karaoke, minimal: the first looks; the rest are Shorts looks (the bridge's CAPTION_STYLES)
+export const CAPTION_STYLE_IDS = ["pop", "karaoke", "minimal", "bold", "boxed", "neon", "clean", "one-word"] as const;
 export const CaptionWord = z.object({ text: z.string(), startFrame: Frame, endFrame: Frame });
 export const CaptionTrack = z.object({
   enabled: z.boolean().default(false),
-  style: z.enum(["pop", "karaoke", "minimal"]).default("karaoke"),
+  style: z.enum(CAPTION_STYLE_IDS).default("karaoke"),
+  emoji: z.boolean().default(false), // an emoji after a few keywords ("money" 💰)
   wordsPerLine: z.number().int().min(1).max(8).default(4),
   words: z.array(CaptionWord).default([]),
 });
@@ -97,6 +106,8 @@ export const ProjectManifest = z.object({
     artStyleId: z.string().optional(), // the art style the film is built in (see @editor/cartridges ART_STYLES)
     graphics: z.object({ look: z.string(), motion: z.string(), speed: z.number().min(0.5).max(2) }).partial().optional(), // YouTube graphics (see @editor/cartridges LOOKS, MOTIONS)
     videoType: z.string().optional(), // what kind of video this is (see @editor/cartridges VIDEO_TYPES)
+    // a short cut from a longer video (make_shorts): where from, how it scored, and what to post it with
+    short: z.object({ source: z.string(), startSec: z.number(), endSec: z.number(), score: z.number(), reason: z.string(), title: z.string(), description: z.string(), hashtags: z.array(z.string()) }).optional(),
     brief: z.object({ topic: z.string().max(500).default(""), script: z.string().max(20000).default(""), reference: z.string().max(500).optional(), stylePrompt: z.string().max(40000).optional() }).optional(),
   }),
   stylePacks: z.array(StylePack).default([]),
@@ -105,7 +116,7 @@ export const ProjectManifest = z.object({
   tracks: z.object({
     video: z.array(VideoClip).default([]),
     animation: z.array(ShotClip).default([]),
-    captions: CaptionTrack.default({ enabled: false, style: "karaoke", wordsPerLine: 4, words: [] }),
+    captions: CaptionTrack.default({ enabled: false, style: "karaoke", emoji: false, wordsPerLine: 4, words: [] }),
     audio: z.array(AudioClip).default([]),
   }),
 });

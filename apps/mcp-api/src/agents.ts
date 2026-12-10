@@ -82,48 +82,121 @@ export async function storyEditor(a: { transcript: Transcript; silences: Range[]
 
 // ---- clip finder ------------------------------------------------------------------------------------
 
-export interface Moment { start: number; end: number; score: number; hook: string }
+export interface Moment { start: number; end: number; score: number; hook: string; reason: string; title: string; description: string; hashtags: string[] }
 const HOOK_START = /^(how|why|what|stop|never|don'?t|the (secret|truth|biggest|best|worst|first|only|one)|most|nobody|everyone|here'?s|if you|you (need|should|can|won'?t|don'?t)|\d)/i;
 const WEAK_START = /^(and|but|so|because|then|which|that|this|it|they|he|she|also|or)\b/i;
 const GREETING = /^(hi|hello|hey|welcome|good (morning|evening)|in this (short )?video)\b/i;
 const FILLER = /^(um+|uh+|er+|ah+|hmm+)$/i;
+const QUESTION = /^(how|why|what|when|where|who|which|is|are|do|does|did|can|could|should|would|will)\b/i;
+const NUMBER = /\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|hundred|thousand|million|billion|trillion|percent|half|double|twice)\b/i;
+const BOLD = /\b(never|always|nobody|everyone|everybody|biggest|best|worst|only|secret|truth|mistake|wrong|actually|stop|must|proven|guarantee|no one|nothing|forever|most important)\b/i;
+const CONTRAST = /\b(but|instead|however|yet|not|isn'?t|aren'?t|don'?t|doesn'?t|won'?t|can'?t|until|unless|rather than|versus)\b/i;
+const STOP = new Set(("about above after again against along already also although always among another because been before being below between both cannot could didnt does doesnt doing down during each even every from further going have having here into just know like little made make many might more most much must never only other ours over really right same should since some something still such than thank thanks that thats their them then there these they theyre thing things think this those though through today together under until upon very want well were what when where which while will with within without would years your youre yours dont cant wont said says").split(" "));
+
+// a speech model capitalises the start of a sentence, so a lower-case start is the middle of one
+const midThought = (s: string) => WEAK_START.test(s) || GREETING.test(s) || /^[a-z]/.test(s);
+const tidy = (s: string) => s.replace(/\s+([.,!?;:])/g, "$1").trim();
+const capFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const clipText = (s: string, n: number) => (s.length <= n ? s : s.slice(0, s.lastIndexOf(" ", n - 1)).replace(/[,;:]$/, "") + "…");
+
+/** The words for a hook card: the title, or its first ~45 characters ending on a word that can end a phrase (no "…"). */
+export function cardText(title: string, max = 48): string {
+  if (title.length <= max) return title;
+  const words = title.slice(0, max + 1).split(" ").slice(0, -1);
+  while (words.length > 3 && /^(a|an|the|and|or|of|to|in|on|for|with|from|by|at|as|into|about|that|than|is|was|are|but|so|my|your|our|their|his|her)$/i.test(words[words.length - 1].replace(/[^\p{L}]/gu, ""))) words.pop();
+  return words.join(" ").replace(/[,;:]$/, "");
+}
+
+/** A title, description and hashtags for a clip, made from its own words (templates, no AI). */
+export function clipInfo(words: { text: string }[], sents: string[]): { title: string; description: string; hashtags: string[] } {
+  // the punchiest of the first sentences: a question, a bold line or a short one beats simply being first;
+  // a long one is cut back to its first clause
+  const line = (s: string) => (s.length > 60 && /^[^,;:]{20,60}[,;:]/.test(s) ? s.split(/[,;:]/)[0] : s);
+  const pick = sents.slice(0, 4).map(line).map((s, i) => ({ s, v: (/\?$/.test(s) ? 3 : 0) + (BOLD.test(s) || NUMBER.test(s) ? 2 : 0) + (s.length <= 60 ? 2 : 0) - (WEAK_START.test(s) ? 4 : 0) - i * 0.5 }))
+    .sort((a, b) => b.v - a.v)[0]?.s ?? "";
+  const counts = new Map<string, number>();
+  words.forEach((w, i) => {
+    const k = w.text.toLowerCase().replace(/[^a-z]/g, "");
+    const name = i > 0 && /^[A-Z]/.test(w.text) && !/[.?!]$/.test(words[i - 1].text); // a name mid-sentence counts double
+    if (k.length >= 5 && !STOP.has(k)) counts.set(k, (counts.get(k) ?? 0) + (name ? 2 : 1));
+  });
+  const tags = [...counts].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length).slice(0, 3).map(([k]) => `#${k}`);
+  return { title: capFirst(clipText(pick.replace(/[.,;:]+$/, ""), 100)), description: clipText(sents.slice(0, 2).join(" "), 220), hashtags: [...tags, "#shorts"] };
+}
 
 /**
- * The best short moments in a long talk, read from the words alone (no AI, no network).
- * A moment starts at a sentence that works as a hook, runs to a sentence end, and is scored on its hook,
- * its pace, its fillers and whether it makes sense without what came before. Picks never overlap.
+ * How well words [from, to) would stand alone as a short, 0 to 100, with a one-line reason. A rule of thumb, not a
+ * prediction of views: complete thought 25, strong first 3 seconds 30, no dead air 20, pace and fillers 15, length 10.
+ */
+export function scoreClip(t: Transcript, from: number, to: number): Moment {
+  const words = t.slice(from, to);
+  const start = words[0].start, end = words[words.length - 1].end, len = Math.max(0.1, end - start);
+  const sents = sentences(words, (i) => words[i + 1].start - words[i].end).map(([x, y]) => tidy(words.slice(x, y).map((w) => w.text).join(" ")));
+  const first = sents[0] ?? "";
+  const opening = words.filter((w) => w.start < start + 3).map((w) => w.text).join(" ");
+  const good: string[] = [], bad: string[] = [];
+  let score = 0;
+  // a complete thought
+  if (midThought(first)) bad.push(`starts mid-thought ("${first.split(" ")[0]}")`); else score += 10;
+  if (/[.?!]["”’]?$/.test(words[words.length - 1].text)) { score += 10; good.push("ends on a full sentence"); } else bad.push("stops mid-sentence");
+  if (sents.length >= 2) score += 5;
+  // the first 3 seconds
+  let hook = 0;
+  const hooks: string[] = [];
+  if (/\?["”’]?$/.test(first) || QUESTION.test(first)) { hook += 12; hooks.push("a question"); }
+  if (NUMBER.test(opening)) { hook += 8; hooks.push("a number"); }
+  if (BOLD.test(opening) || HOOK_START.test(first)) { hook += 7; hooks.push("a bold claim"); }
+  if (CONTRAST.test(opening)) { hook += 5; hooks.push("a contrast"); }
+  if (/\byou\b/i.test(opening)) hook += 3;
+  if (KEY_LINE.test(sents.join(" "))) hook += 3;
+  score += Math.min(30, hook);
+  if (hooks.length) good.unshift(`opens with ${hooks.slice(0, 2).join(" and ")}`); else bad.push("a slow first 3 seconds");
+  // dead air
+  const gaps = words.slice(1).map((w, i) => w.start - words[i].end);
+  const longest = Math.max(0, ...gaps), quiet = gaps.filter((g) => g > 0.3).reduce((n, g) => n + g, 0) / len;
+  score += (longest <= 0.7 ? 20 : longest <= 1.2 ? 12 : longest <= 2 ? 5 : 0) - (quiet > 0.15 ? 5 : 0);
+  if (longest <= 0.7) good.push("no dead air"); else if (longest > 1.2) bad.push(`a ${longest.toFixed(1)} s pause`);
+  // pace and fillers
+  const pace = words.length / len, fillers = words.filter((w) => FILLER.test(w.text.replace(/[^\p{L}]/gu, ""))).length;
+  score += (pace >= 2.2 && pace <= 3.8 ? 10 : pace >= 1.6 ? 6 : 2) + Math.max(0, 5 - fillers * 2);
+  if (pace < 1.6) bad.push("slow talking"); else if (fillers > 2) bad.push(`${fillers} ums`);
+  // length
+  score += len >= 25 && len <= 45 ? 10 : len >= 20 && len <= 60 ? 6 : 0;
+  if (len < 20 || len > 60) bad.push(`${Math.round(len)} s is outside 20 to 60 s`);
+  const reason = capFirst([good.slice(0, 3).join(", "), bad.slice(0, 2).join(" and ")].filter(Boolean).join("; but ")) + ` (${Math.round(len)} s).`;
+  return { start: Math.max(0, start - 0.1), end: end + 0.25, score: Math.max(0, Math.min(100, Math.round(score))), hook: first.replace(/[.,]+$/, ""), reason, ...clipInfo(words, sents) };
+}
+
+/** Word indexes [from, to) of a clip chosen in seconds, snapped to whole words. */
+export function wordsBetween(t: Transcript, startSec: number, endSec: number): [number, number] | null {
+  const from = t.findIndex((w) => w.start >= startSec - 0.25);
+  let to = t.length;
+  while (to > 0 && t[to - 1].end > endSec + 0.25) to--;
+  return from >= 0 && to > from ? [from, to] : null;
+}
+
+/**
+ * The best short moments in a long talk, read from the words alone (no AI, no network). Each candidate runs from a
+ * sentence start that needs nothing before it to a sentence end, minSec to maxSec long, scored by scoreClip. Picks never overlap.
  */
 export function findMoments(t: Transcript, o: { count?: number; minSec?: number; maxSec?: number } = {}): Moment[] {
-  const { count = 5, minSec = 20, maxSec = 55 } = o;
+  const { count = 5, minSec = 20, maxSec = 60 } = o;
   if (t.length < 20) return [];
   const sents = spoken(t);
-  const text = ([x, y]: [number, number]) => t.slice(x, y).map((w) => w.text).join(" ");
   const scored: Moment[] = [];
-  sents.forEach(([from], i) => {
-    const first = text(sents[i]);
-    if (WEAK_START.test(first) || GREETING.test(first)) return; // needs what came before
+  sents.forEach(([from, to], i) => {
+    const first = t.slice(from, to).map((w) => w.text).join(" ");
+    if (midThought(first)) return; // needs what came before
     for (let j = i; j < sents.length; j++) {
-      const start = t[from].start, end = t[sents[j][1] - 1].end, len = end - start;
+      const len = t[sents[j][1] - 1].end - t[from].start;
       if (len > maxSec) break;
-      if (len < minSec) continue;
-      const words = t.slice(from, sents[j][1]);
-      const pace = words.length / len;
-      const fillers = words.filter((w) => FILLER.test(w.text.replace(/[^\p{L}]/gu, ""))).length / words.length;
-      const body = text([from, sents[j][1]]);
-      let score = 0;
-      if (/\?["”’]?$/.test(first)) score += 3;
-      if (HOOK_START.test(first)) score += 2;
-      if (first.split(" ").length <= 14) score += 1;
-      if (/[$%]|\d/.test(body)) score += 1;
-      if (KEY_LINE.test(body)) score += 2;
-      if (pace >= 2 && pace <= 3.6) score += 2; else if (pace < 1.4) score -= 2;
-      score += len >= 25 && len <= 45 ? 1 : 0;
-      score -= Math.round(fillers * 30);
-      scored.push({ start: Math.max(0, start - 0.1), end: end + 0.25, score, hook: first.replace(/[.,]+$/, "") });
+      if (len >= minSec) scored.push(scoreClip(t, from, sents[j][1]));
     }
   });
   const picked: Moment[] = [];
-  for (const m of scored.sort((a, b) => b.score - a.score || a.start - b.start)) {
+  // best first; on a tie, the length nearest 35 s
+  const off = (m: Moment) => Math.abs(m.end - m.start - 35);
+  for (const m of scored.sort((a, b) => b.score - a.score || off(a) - off(b) || a.start - b.start)) {
     if (picked.length >= count) break;
     if (picked.every((p) => m.end <= p.start || m.start >= p.end)) picked.push(m);
   }

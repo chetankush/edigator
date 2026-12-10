@@ -40,6 +40,20 @@ export function exportFor(who: Who, projectId: string, name?: string) {
   return { job: started.job, done };
 }
 
+/** Make shorts from one of your projects: the new projects are yours too, titled by their clip. */
+export async function makeShortsFor(who: Who, projectId: string, input: Parameters<typeof ops.makeShorts>[1], by: string) {
+  assertOwns(who, projectId);
+  const out = await ops.makeShorts(projectId, input, by);
+  for (const s of out.shorts) accounts.claimProject(who?.id ?? "local", s.projectId, s.title);
+  return out;
+}
+
+/** Export every short of a project (or the ones named), each within the plan's limits. */
+export function exportShortsFor(who: Who, projectId: string, only?: string[]) {
+  assertOwns(who, projectId);
+  return ops.startShortsExport(projectId, (pid, name) => exportFor(who, pid, name), only);
+}
+
 /** With accounts, agents may only add files that already sit inside one of the user's own projects. */
 export function assertAssetPath(who: Who, path: string) {
   if (!who) return;

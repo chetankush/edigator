@@ -6,6 +6,9 @@ import { ART_GROUPS, ART_STYLES, LIBRARY_GENERAL, SCRIPT_RULE, VIDEO_TYPES, artS
 import * as access from "./access.ts";
 import { AutoOptions, startAuto } from "./autopilot.ts";
 import * as ops from "./ops.ts";
+import { CAPTION_STYLES } from "@editor/hyperframes-bridge";
+import { CAPTION_STYLE_IDS, Crop } from "@editor/schema";
+import { events } from "./store.ts";
 
 const Id = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/, "lowercase letters, digits and '-', starting with a letter");
 const Frame = z.number().int().nonnegative();
@@ -100,7 +103,7 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
     projectId: Id, clipId: Id, startFrame: Frame.optional(), durationFrames: Frames.optional(), mediaStartFrame: Frame.optional(),
     volume: z.number().min(0).max(3.98).optional(), hasAudio: z.boolean().optional(), role: z.enum(["voice", "music", "sfx"]).optional(),
     zoom: z.object({ scale: z.number().min(1).max(3), x: z.number().min(0).max(1).optional(), y: z.number().min(0).max(1).optional(), move: z.enum(["hold", "slow"]).optional() }).nullable().optional().describe("footage only: punch in. hold = tighter framing, slow = pushes in across the clip; x,y = focus 0 to 1; null removes it"),
-    crop: z.object({ x: z.number().min(0).max(1), x2: z.number().min(0).max(1).optional() }).nullable().optional().describe("footage only: fill the frame (a wide shot in a vertical video) centred on x, 0 to 1 across the picture; x2 drifts there over the clip; null fits the whole picture back in"),
+    crop: Crop.nullable().optional().describe("footage only: fill the frame (a wide shot in a vertical video) centred on x, 0 to 1 across the picture; x2 drifts there over the clip; path [[source second, x], …] follows a person (make_shorts fills it); split {fx, fy, fw} puts the picture on top and that face below; null fits the whole picture back in"),
     props: z.record(z.string(), z.unknown()).optional(), sfxHooks: z.array(Hook).optional(), expectedVersion: Version,
   }, async ({ projectId, clipId, expectedVersion, ...ch }) => ok(short(await ops.updateClip(projectId, clipId, ch, { expectedVersion, by }))));
 
@@ -136,9 +139,31 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
     projectId: Id, assetId: Id, words: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() })),
   }, async ({ projectId, assetId, words }) => ok(short(await ops.importTranscript(projectId, assetId, words, { by }))));
 
-  tool("set_captions", "Turn word-synced captions on or off and pick their look.", {
-    projectId: Id, enabled: z.boolean().optional(), style: z.enum(["pop", "karaoke", "minimal"]).optional(), wordsPerLine: z.number().int().min(1).max(8).optional(), expectedVersion: Version,
+  tool("set_captions", `Turn word-synced captions on or off and pick their look: ${Object.entries(CAPTION_STYLES).map(([k, v]) => `${k} (${v.note})`).join("; ")}. A new style brings its own words per line unless you give one. On a tall video they stay clear of the Shorts buttons.`, {
+    projectId: Id, enabled: z.boolean().optional(), style: z.enum(CAPTION_STYLE_IDS).optional(), wordsPerLine: z.number().int().min(1).max(8).optional(),
+    emoji: z.boolean().optional().describe("an emoji after a few keywords; off unless the user wants it"), expectedVersion: Version,
   }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.setCaptions(projectId, a, { expectedVersion, by }))));
+
+  const { stylePack: _sp, ...shortsShape } = ops.ShortsOptions.shape;
+  tool("make_shorts", "Cut a long talking video into vertical shorts, one new project per clip: the crop follows the speaker, Shorts captions, a hook card, and a suggested title, description and hashtags. Read the transcript (get_project_context) and pass your own picks (startSec, endSec, title) when you can judge the best moments: each should be one complete thought, 20 to 60 s, with a strong first 3 seconds. Without picks a built-in finder chooses. Every clip comes back with a 0-100 score and a one-line reason: a rule of thumb (complete thought, hook, dead air, pace, length), not a prediction of views; say so to the user. autoEdit (default on) then cuts pauses and fillers in each. Waits until done.", {
+    projectId: Id, ...shortsShape, autoEdit: z.boolean().default(true),
+  }, async ({ projectId, autoEdit, ...a }) => {
+    const out = await access.makeShortsFor(who, projectId, a, by);
+    if (autoEdit) for (const s of out.shorts) {
+      const r = await (await startAuto(s.projectId, { pace: "fast", graphics: false }, { who })).done;
+      if (r?.status === "error") Object.assign(s, { autoEditError: r.error });
+    }
+    return ok({ ...out, next: "Check a clip with render_shot_stills (shotId hook) or export them all with export_shorts." });
+  });
+
+  tool("export_shorts", "Render every short made from this project (or only projectIds) to MP4, one after another, named by title, with a .txt of title, description and hashtags beside each. Waits until done.", {
+    projectId: Id, projectIds: z.array(Id).optional(),
+  }, async ({ projectId, projectIds }) => {
+    const job = access.exportShortsFor(who, projectId, projectIds);
+    const end = await new Promise<ops.Job>((resolve) => { const on = (e: ops.Job) => { if (e.id === job.id && (e.state === "done" || e.state === "error")) { events.off("job", on); resolve(e); } }; events.on("job", on); });
+    if (end.state === "error") throw new Error(end.error);
+    return ok(end.result);
+  });
 
   tool("attach_sound_design", "Set a shot's sound hooks. sfxTag: a palette tag (transition, reveal, highlight, build, hit, success), a built-in (whoosh, pop, click, riser, impact, ding), or \"el:<prompt>\" for ElevenLabs (server needs ELEVENLABS_API_KEY). Music ducks under voice and the mix is -14 LUFS automatically.", {
     projectId: Id, shotId: Id, sfxHooks: z.array(Hook), soundPalette: z.string().optional(),

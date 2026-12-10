@@ -56,6 +56,18 @@ const fmt = (frames, fps) => {
   return `${m}:${(s - m * 60).toFixed(2).padStart(5, "0")}`;
 };
 const field = (label, input, hint) => el("label", { class: "field" }, el("span", {}, label), input, hint ? el("small", {}, hint) : null);
+/** A still of a caption style: three words on a dark frame, the middle one being said. Same numbers the export uses. */
+function captionSample(s) {
+  const k = 0.3, shadow = [];
+  if (s.stroke) for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; shadow.push(`${(Math.cos(a) * s.stroke * k).toFixed(1)}px ${(Math.sin(a) * s.stroke * k).toFixed(1)}px 0 #000`); }
+  if (s.glow) shadow.push(`0 0 7px ${s.glow}`);
+  shadow.push("0 1px 4px rgba(0,0,0,.6)");
+  const words = (s.words === 1 ? ["MONEY"] : ["save", "your", "money"]).map((w) => (s.upper ? w.toUpperCase() : w));
+  const on = s.words === 1 ? 0 : 1;
+  return el("div", { class: "cap-sample", "aria-hidden": "true", style: { fontFamily: `${s.font}, sans-serif`, fontWeight: s.weight, fontSize: `${Math.max(13, s.size * k * (s.words === 1 ? 0.8 : 0.42))}px`, textShadow: shadow.join(", ") } },
+    el("span", { style: { background: s.box ?? "transparent", padding: s.box ? "2px 6px" : 0, borderRadius: "4px" } },
+      words.map((w, i) => el("span", { style: { color: i === on ? s.active : i === 2 && s.keyword ? s.keyword : s.color, background: i === on && s.activeBox ? s.activeBox : "transparent", padding: "0 3px", borderRadius: "3px" } }, w))));
+}
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 let catalog = null;
@@ -1223,7 +1235,9 @@ async function editorView(pid) {
     });
     const cap = st.p.tracks.captions;
     const capOn = el("input", { type: "checkbox", checked: cap.enabled, onchange: () => quiet(edit("POST", "/captions", { enabled: capOn.checked })) });
-    const capStyle = el("select", { onchange: () => quiet(edit("POST", "/captions", { style: capStyle.value })) }, [["pop", "Pop"], ["karaoke", "Karaoke"], ["minimal", "Minimal"]].map(([v, t]) => el("option", { value: v, selected: cap.style === v }, t)));
+    const capStyles = el("div", { class: "options cap-options", role: "group", "aria-label": "Caption style" }, Object.entries(cat.captionStyles).map(([id, s]) =>
+      el("button", { class: "option", "aria-pressed": String(cap.style === id), title: s.note, onclick: () => quiet(edit("POST", "/captions", { style: id, enabled: true }, `Captions: ${s.title}`)) }, captionSample(s), el("b", {}, s.title))));
+    const capEmoji = el("input", { type: "checkbox", checked: cap.emoji, onchange: () => quiet(edit("POST", "/captions", { emoji: capEmoji.checked })) });
     const capWords = el("input", { type: "number", min: 1, max: 8, value: cap.wordsPerLine, onchange: () => quiet(edit("POST", "/captions", { wordsPerLine: Number(capWords.value) })) });
     return [
       el("div", { class: "section-title" }, "Basic looks"),
@@ -1233,7 +1247,8 @@ async function editorView(pid) {
       el("div", { class: "section-title", style: { marginTop: "16px" } }, "Fine-tune"), tokenInputs,
       el("div", { class: "section-title", style: { marginTop: "16px" } }, "Captions"),
       el("label", { class: "check" }, capOn, "Word-synced captions"),
-      el("div", { class: "pair" }, field("Style", capStyle), field("Words per line", capWords)),
+      capStyles,
+      el("div", { class: "pair" }, field("Words at a time", capWords), el("label", { class: "check", style: { alignSelf: "end" } }, capEmoji, "Emoji on key words")),
       cap.words.length ? null : el("small", { class: "faint" }, "Captions need a transcript: import one in Media (Tx)."),
       el("div", { class: "section-title", style: { marginTop: "16px" } }, "Sound palette"),
       el("select", { onchange: (e) => quiet(edit("POST", "/style", { soundPalette: e.target.value })) },
@@ -1257,21 +1272,56 @@ async function editorView(pid) {
       } }, icon("spark", 16), "Start")]);
   }
   // -- clips: a long video in, short vertical clips out
-  function clipsDialog() {
+  async function clipsDialog() {
     if (!Object.values(st.p.assets).some((a) => a.kind === "video")) return toast("Upload a long video first");
-    const count = el("select", { "aria-label": "How many clips" }, [3, 5, 8].map((n) => el("option", { value: n, selected: n === 5 }, `${n} clips`)));
-    modal("Turn this video into short clips", el("div", {}, el("p", { style: { marginTop: 0 } }, "Finds the best moments, cuts each one to a vertical short with captions, and tidies the pauses."), count,
+    const made = (await api("GET", `/projects/${pid}/shorts`).catch(() => ({ shorts: [] }))).shorts;
+    const count = el("select", {}, [3, 5, 8].map((n) => el("option", { value: n, selected: n === 5 }, `${n} clips`)));
+    let style = "bold";
+    const styles = el("div", { class: "options cap-options", role: "group", "aria-label": "Caption style" }, Object.entries(cat.captionStyles).filter(([id]) => !["karaoke", "minimal"].includes(id)).map(([id, s]) =>
+      el("button", { class: "option", type: "button", title: s.note, "aria-pressed": String(id === style), onclick: (e) => { style = id; styles.querySelectorAll(".option").forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget))); } }, captionSample(s), el("b", {}, s.title))));
+    const framing = el("select", {}, [["auto", "Follow the speaker"], ["center", "Keep the middle"], ["split", "Screen on top, face below"]].map(([v, t]) => el("option", { value: v }, t)));
+    const hook = el("input", { type: "checkbox", checked: true });
+    modal("Turn this video into short clips", el("div", {}, el("p", { style: { marginTop: 0 } }, "Finds the best moments, cuts each one to a vertical short with captions, and tidies the pauses."),
+      el("div", { class: "pair" }, field("How many", count), field("Framing", framing)),
+      el("div", { class: "section-title" }, "Caption style"), styles,
+      el("label", { class: "check" }, hook, "Show the title as a card for the first 1.5 seconds"),
       el("p", { class: "muted small" }, "Works with English speech. A long video takes a few minutes to listen to.")), [
       el("button", { class: "btn", onclick: () => $("#modal").close() }, "Cancel"),
+      made.length ? el("button", { class: "btn", onclick: () => shortsList(made) }, `See the ${made.length} clips made before`) : null,
       el("button", { class: "btn primary", onclick: async (e) => {
         e.currentTarget.disabled = true;
         modal("Finding the best moments…", el("p", {}, "Listening to every word. You can keep this tab open and come back."));
         try {
-          const { shorts } = await api("POST", `/projects/${pid}/shorts`, { count: Number(count.value) });
-          modal(`${shorts.length} clips ready to open`, el("ol", {}, shorts.map((s) => el("li", {}, el("a", { href: `#/p/${s.projectId}`, onclick: () => $("#modal").close() }, `${Math.round(s.endSec - s.startSec)}s: ${s.hook.slice(0, 90)}`)))),
-            [el("button", { class: "btn primary", onclick: () => $("#modal").close() }, "Done")]);
+          const { shorts } = await api("POST", `/projects/${pid}/shorts`, { count: Number(count.value), captionStyle: style, framing: framing.value, hookCard: hook.checked });
+          shortsList(shorts);
         } catch (err) { $("#modal").close(); toast(err.message, "err"); }
       } }, icon("spark", 16), "Find clips")]);
+  }
+  /** The clips with their score, why, and what to post them with; export them all from here. */
+  function shortsList(shorts) {
+    modal(`${shorts.length} clips`, el("div", {},
+      el("p", { class: "muted small", style: { marginTop: 0 } }, "The score is a rule of thumb (a complete thought, a strong first 3 seconds, no dead air, good pace and length), not a prediction of views."),
+      el("ol", { class: "shorts-list" }, shorts.map((s) => el("li", {},
+        el("div", { class: "row" }, el("b", { class: "score", title: "Out of 100" }, String(s.score)), el("a", { href: `#/p/${s.projectId}`, onclick: () => $("#modal").close() }, s.title), el("span", { class: "muted small" }, `${Math.round(s.endSec - s.startSec)} s`)),
+        el("div", { class: "muted small" }, s.reason, s.framing ? ` Framing: ${s.framing}.` : ""),
+        el("div", { class: "small faint" }, s.hashtags.join(" ")))))), [
+      el("button", { class: "btn", onclick: () => $("#modal").close() }, "Close"),
+      el("button", { class: "btn primary", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { shortsJob = await api("POST", `/projects/${pid}/shorts/export`, {}); shortsProgress(); } catch (err) { toast(err.message, "err"); e.currentTarget.disabled = false; }
+      } }, icon("download", 16), "Export all")]);
+  }
+  let shortsJob = null;
+  function shortsProgress() {
+    const j = shortsJob, p = j.progress;
+    const pct = j.state === "done" ? 100 : p?.total ? (p.done / p.total) * 100 : 2;
+    modal(j.state === "done" ? "Your clips are ready" : j.state === "error" ? "Export stopped" : "Exporting clips…", el("div", {},
+      el("div", { class: "progress", role: "progressbar", "aria-valuenow": Math.round(pct), "aria-valuemin": 0, "aria-valuemax": 100 }, el("i", { style: { width: `${pct}%` } })),
+      j.state === "running" || j.state === "queued" ? el("p", { class: "muted small" }, p?.message ? `${Math.floor(p.done) + 1} of ${p.total}: ${p.message}` : "Starting…") : null,
+      j.state === "error" ? el("p", { style: { color: "var(--danger)" } }, j.error) : null,
+      j.state === "done" ? el("ol", {}, j.result.files.map((f) => el("li", {}, el("a", { href: f.url, download: "" }, f.title)))) : null,
+      j.state === "done" ? el("p", { class: "muted small" }, `Saved in ${j.result.folder}, each with a .txt of its title, description and hashtags.`) : null),
+    [el("button", { class: "btn", onclick: () => $("#modal").close() }, "Close")]);
   }
   function autoProgress() {
     const r = autoRun, latest = Object.fromEntries(r.steps.map((s) => [s.step, s]));
@@ -1440,6 +1490,10 @@ async function editorView(pid) {
     }
     if (j.kind === "ingest" && tab === "media") renderLeft();
     if (exportJob && j.id === exportJob.id && $("#modal").open) exportProgress();
+    if (shortsJob && j.id === shortsJob.id) {
+      shortsJob = { ...shortsJob, ...j };
+      if ($("#modal").open) shortsProgress(); else if (j.state === "done") toast("Your clips are exported", "ok");
+    }
     if (j.kind === "export" && j.state === "done" && !$("#modal").open) toast("Export ready", "ok");
   });
 

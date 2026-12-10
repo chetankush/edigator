@@ -158,3 +158,4 @@ export async function readTranscriptFile(path: string): Promise<Transcript> {
   if (!t) throw new Error(`no words found in ${path}`);
   return t;
 }
+export * from "./framing.ts";

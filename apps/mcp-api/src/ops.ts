@@ -2,27 +2,27 @@
 // the two never drift apart because they are the same functions.
 import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Readable } from "node:stream";
 import {
-  ProjectManifest, applyRoughCut, allClips, projectEndFrame, rebuildCaptions,
+  CAPTION_STYLE_IDS, ProjectManifest, applyRoughCut, allClips, projectEndFrame, rebuildCaptions,
   type ShotClip, type Transcript,
 } from "@editor/schema";
 import {
-  HF_BIN_PATH, HF_ENV, check, patchElement, snapshotShot, stylePackCss, stylePackOf, writeProject, type ElementPatch,
+  CAPTION_STYLES, HF_BIN_PATH, HF_ENV, check, hookCardScene, patchElement, snapshotShot, stylePackCss, stylePackOf, writeProject, type ElementPatch,
 } from "@editor/hyperframes-bridge";
 import { exportFilm, type ExportProgress } from "@editor/hyperframes-bridge/export";
 import { ART_GROUPS, ART_STYLES, BLUEPRINTS, CARTRIDGES, GRAPHICS_FONTS, LOOKS, MOTIONS, STYLE_PACKS, VIDEO_TYPES, artStyle, videoType, cartridgeCatalog, cartridgeDefaults, isGraphic } from "@editor/cartridges";
 import { BUILTIN_SFX, SOUND_PALETTES } from "@editor/sound-engine";
-import { detectBeats, detectSilences, fillerRanges, keepRanges, makeProxy, parseTranscript, peaks, probe, speak, transcribe } from "@editor/ingest";
+import { cropPath, detectBeats, detectSilences, fillerRanges, keepRanges, makeProxy, parseTranscript, peaks, probe, speak, trackSubject, transcribe } from "@editor/ingest";
 import {
   HOME, buildDir, cacheDir, events, exists, exportsDir, listProjects, load, loadVersion, mediaDir, projectDir,
   readStacks, save, withProject, writeStacks,
 } from "./store.ts";
-import { findMoments } from "./agents.ts";
+import { cardText, findMoments, scoreClip, wordsBetween } from "./agents.ts";
 
 const Hex = z.string().regex(/^#[0-9a-f]{6}$/i, "a colour like #3f7fd6");
 
@@ -97,6 +97,7 @@ export function catalog() {
     builtinSfx: Object.fromEntries(Object.entries(BUILTIN_SFX).map(([k, v]) => [k, v.title])),
     cartridges: cartridgeCatalog(),
     graphics: { looks: LOOKS, motions: MOTIONS, fonts: GRAPHICS_FONTS },
+    captionStyles: CAPTION_STYLES,
   };
 }
 
@@ -273,7 +274,7 @@ export async function addMediaClip(id: string, a: { track: "video" | "audio"; cl
   }, o);
 }
 
-export async function updateClip(id: string, clipId: string, ch: { startFrame?: number; durationFrames?: number; mediaStartFrame?: number; volume?: number; hasAudio?: boolean; role?: "voice" | "music" | "sfx"; props?: Record<string, unknown>; sfxHooks?: ShotClip["sfxHooks"]; zoom?: { scale: number; x?: number; y?: number; move?: "hold" | "slow" } | null; crop?: { x: number; x2?: number } | null }, o: MutateOpts = {}) {
+export async function updateClip(id: string, clipId: string, ch: { startFrame?: number; durationFrames?: number; mediaStartFrame?: number; volume?: number; hasAudio?: boolean; role?: "voice" | "music" | "sfx"; props?: Record<string, unknown>; sfxHooks?: ShotClip["sfxHooks"]; zoom?: { scale: number; x?: number; y?: number; move?: "hold" | "slow" } | null; crop?: { x: number; x2?: number; path?: [number, number][]; split?: { fx: number; fy: number; fw: number } } | null }, o: MutateOpts = {}) {
   return mutate(id, (p) => {
     const { track, clip } = findClip(p, clipId);
     if (ch.crop !== undefined) {
@@ -353,8 +354,43 @@ export async function makeVoiceover(id: string, a: { script: string; voice?: str
   return { assetId, durationSec: made.durationSec, lines: lines.length, words: q.assets[assetId]?.transcript?.length ?? 0, version: q.version };
 }
 
-/** Clipping: find the best moments of a long video and make one vertical short project for each. Nothing is rendered yet. */
-export async function makeShorts(id: string, a: { assetId?: string; count?: number; minSec?: number; maxSec?: number; stylePack?: string } = {}, by?: string) {
+export const ShortsOptions = z.object({
+  assetId: z.string().optional(),
+  count: z.number().int().min(1).max(20).default(5),
+  minSec: z.number().min(5).max(120).default(20), maxSec: z.number().min(10).max(180).default(60),
+  picks: z.array(z.object({ startSec: z.number().min(0), endSec: z.number().positive(), title: z.string().max(100).optional() })).max(20).optional()
+    .describe("your own picks (seconds in the source); each is snapped to whole words and scored. Without picks the built-in finder chooses"),
+  captionStyle: z.enum(CAPTION_STYLE_IDS).default("bold"),
+  emoji: z.boolean().default(false),
+  hookCard: z.boolean().default(true).describe("the title as a card over the first 1.5 s"),
+  framing: z.enum(["auto", "center", "split"]).default("auto").describe("auto: follow the speaker; center: the middle; split: screen recording on top, face below"),
+  stylePack: z.string().optional(),
+});
+
+/** Where to crop a wide shot for a tall frame: follow the speaker, the centre, or split screen and face. */
+async function frameFor(path: string, src: { width?: number; height?: number }, startSec: number, endSec: number, framing: "auto" | "center" | "split", tall: number) {
+  if (!src.width || !src.height || src.width / src.height <= tall) return { crop: undefined, framing: "whole picture" };
+  const cropFrac = (src.height * tall) / src.width;
+  if (framing === "center") return { crop: { x: 0.5 }, framing: "centre" };
+  const samples = await trackSubject(path, startSec, endSec, { width: src.width, height: src.height, cropFrac: framing === "split" ? 0.28 : cropFrac }).catch(() => []);
+  const found = samples.filter((s) => s.x !== null);
+  if (framing === "split") {
+    if (found.length < samples.length * 0.3) return { crop: { x: 0.5 }, framing: "centre (no face found for the split)" };
+    const mid = (k: "x" | "y") => found.map((s) => s[k]!).sort((a, b) => a - b)[found.length >> 1];
+    return { crop: { x: 0.5, split: { fx: +mid("x").toFixed(3), fy: +mid("y").toFixed(3), fw: 0.4 } }, framing: "split: screen on top, face below" };
+  }
+  const path2 = cropPath(samples, cropFrac);
+  if (found.length < samples.length * 0.3) return { crop: { x: 0.5 }, framing: "centre (nobody found to follow)" };
+  const moves = (path2.length - 1) / 2;
+  return { crop: { x: path2[0][1], ...(moves ? { path: path2 } : {}) }, framing: moves ? `follows the speaker (${moves} move${moves === 1 ? "" : "s"})` : "locked on the speaker" };
+}
+
+/**
+ * Clipping: make one vertical short project per moment of a long video, chosen by the caller (picks) or the built-in finder.
+ * Each gets a crop that follows the speaker, Shorts captions, a hook card and a title, description and hashtags. Nothing is rendered yet.
+ */
+export async function makeShorts(id: string, input: z.input<typeof ShortsOptions> = {}, by?: string) {
+  const a = ShortsOptions.parse(input);
   let p = await load(id);
   const asset = a.assetId ? p.assets[a.assetId] : Object.values(p.assets).find((x) => x.kind === "video" && x.hasAudio);
   if (!asset || asset.kind !== "video") throw new NotFound(a.assetId ? `no video ${a.assetId}` : "Upload a long video first.");
@@ -364,24 +400,78 @@ export async function makeShorts(id: string, a: { assetId?: string; count?: numb
     if (t) await importTranscript(id, asset.id, t, { record: false, by });
   }
   p = await load(id);
-  const words = p.assets[asset.id].transcript;
+  const src = p.assets[asset.id], words = src.transcript;
   if (!words?.length) throw new Error("No speech was found. Clipping needs a video of someone talking in English.");
-  const moments = findMoments(words, a);
+  const moments = a.picks?.length
+    ? a.picks.map((pk, i) => {
+      const r = wordsBetween(words, pk.startSec, pk.endSec);
+      if (!r) throw new Error(`pick ${i + 1}: no words between ${pk.startSec} s and ${pk.endSec} s`);
+      const m = scoreClip(words, ...r);
+      return pk.title ? { ...m, title: pk.title } : m;
+    })
+    : findMoments(words, a);
   if (!moments.length) throw new Error("No good moments found. The video may be too short, or the talk too slow.");
-  const wide = (asset.width ?? 0) > (asset.height ?? 0);
   const shorts = [];
   for (let n = 1; shorts.length < moments.length; n++) {
-    const m = moments[shorts.length], pid = `${id}-clip-${n}`;
+    const m = moments[shorts.length], pid = `${id.slice(0, 38)}-clip-${n}`;
     if (await exists(pid)) continue;
     const q = await createProject({ projectId: pid, blueprint: "short", stylePack: a.stylePack ?? "creator-glass", soundPalette: "none" }, by);
-    await addAsset(pid, { assetId: asset.id, path: asset.path }, by);
-    await importTranscript(pid, asset.id, words, { record: false, by });
-    await addMediaClip(pid, { track: "video", clipId: "clip-1", assetId: asset.id, startFrame: 0, mediaStartFrame: Math.round(m.start * q.config.fps), durationFrames: Math.round((m.end - m.start) * q.config.fps) }, { record: false, by });
-    // shortcut: centred crop, which suits a talking head in the middle; follow the speaker when it doesn't
-    if (wide) await updateClip(pid, "clip-1", { crop: { x: 0.5 } }, { record: false, by });
-    shorts.push({ projectId: pid, startSec: +m.start.toFixed(1), endSec: +m.end.toFixed(1), score: m.score, hook: m.hook });
+    const { fps, width, height } = q.config;
+    const frame = await frameFor(asset.path, asset, m.start, m.end, a.framing, width / height);
+    const style = CAPTION_STYLES[a.captionStyle];
+    await mutate(pid, (p) => {
+      p.assets[asset.id] = structuredClone(src); // the long video's proxy, silences and words: nothing to listen to again
+      p.tracks.video = [{ id: "clip-1", assetId: asset.id, startFrame: 0, mediaStartFrame: Math.round(m.start * fps), durationFrames: Math.round((m.end - m.start) * fps), hasAudio: true, ...(frame.crop ? { crop: frame.crop } : {}) }];
+      p.tracks.captions = { ...p.tracks.captions, enabled: true, style: a.captionStyle, wordsPerLine: style.words, emoji: a.emoji };
+      if (a.hookCard) p.tracks.animation = [{ id: "hook", mode: "hyperframes_html", startFrame: 0, durationFrames: Math.round(1.5 * fps), sfxHooks: [], htmlSource: hookCardScene("hook", cardText(m.title), { width, height, durationSec: 1.5 }) }];
+      p.config.short = { source: id, startSec: +m.start.toFixed(2), endSec: +m.end.toFixed(2), score: m.score, reason: m.reason, title: m.title, description: m.description, hashtags: m.hashtags };
+      rebuildCaptions(p);
+    }, { record: false, by });
+    shorts.push({ projectId: pid, startSec: +m.start.toFixed(1), endSec: +m.end.toFixed(1), score: m.score, reason: m.reason, hook: m.hook, title: m.title, description: m.description, hashtags: m.hashtags, framing: frame.framing });
   }
   return { shorts };
+}
+
+/** The shorts made from a project, in the order they appear in the long video. */
+export async function shortsOf(id: string) {
+  const out: ProjectManifest[] = [];
+  for (const x of await listProjects()) if (x.id.startsWith(`${id.slice(0, 38)}-clip-`)) { const q = await load(x.id); if (q.config.short?.source === id) out.push(q); }
+  return out.sort((x, y) => x.config.short!.startSec - y.config.short!.startSec);
+}
+
+/**
+ * Export every short of a project in one go, one after another, as one job with progress. Each file is named by its
+ * title and copied, with a .txt of its title, description and hashtags, into the long video's exports/shorts folder.
+ * `exportOne` is the export that applies the user's plan limits (access.exportFor).
+ */
+export function startShortsExport(id: string, exportOne: (projectId: string, name: string) => { job: Job; done: Promise<Job> }, only?: string[]): Job {
+  const job: Job = { id: `shorts-${randomUUID().slice(0, 8)}`, projectId: id, kind: "shorts", state: "queued" };
+  jobs.set(job.id, job);
+  const emit = () => events.emit("job", { ...job });
+  void (async () => {
+    const list = (await shortsOf(id)).filter((q) => !only || only.includes(q.id));
+    if (!list.length) throw new Error("There are no clips to export yet. Make clips first.");
+    const dir = join(exportsDir(id), "shorts");
+    await mkdir(dir, { recursive: true });
+    const files: { projectId: string; title: string; file: string; url: string }[] = [];
+    job.state = "running";
+    for (const [i, q] of list.entries()) {
+      const s = q.config.short!;
+      const name = `${String(i + 1).padStart(2, "0")}-${s.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || q.id}`;
+      job.progress = { stage: "picture", done: i, total: list.length, message: s.title }; emit();
+      const one = exportOne(q.id, name);
+      const follow = (e: Job) => { if (e.id === one.job.id && e.progress?.total) { job.progress = { stage: "picture", done: i + (e.progress.stage === "done" ? 1 : 0.9 * (e.progress.done / e.progress.total)), total: list.length, message: s.title }; emit(); } };
+      events.on("job", follow);
+      const r = await one.done.finally(() => events.off("job", follow));
+      if (r.state === "error") throw new Error(`"${s.title}": ${r.error}`);
+      await copyFile(r.file!, join(dir, `${name}.mp4`));
+      await writeFile(join(dir, `${name}.txt`), `${s.title}\n\n${s.description}\n\n${s.hashtags.join(" ")}\n`);
+      files.push({ projectId: q.id, title: s.title, file: join(dir, `${name}.mp4`), url: `/files/${id}/exports/shorts/${name}.mp4` });
+    }
+    Object.assign(job, { state: "done", progress: { stage: "done", done: list.length, total: list.length }, result: { files, folder: dir } });
+    emit();
+  })().catch((e) => { Object.assign(job, { state: "error", error: e instanceof Error ? e.message : String(e) }); emit(); });
+  return job;
 }
 
 export async function splitClip(id: string, clipId: string, atFrame: number, o: MutateOpts = {}) {
@@ -490,9 +580,11 @@ export async function importTranscript(id: string, assetId: string, words: unkno
   }, o);
 }
 
-export async function setCaptions(id: string, a: { enabled?: boolean; style?: "pop" | "karaoke" | "minimal"; wordsPerLine?: number }, o: MutateOpts = {}) {
+/** Captions on or off, and their look; a new style brings its own words-per-line unless one is given. */
+export async function setCaptions(id: string, a: { enabled?: boolean; style?: (typeof CAPTION_STYLE_IDS)[number]; wordsPerLine?: number; emoji?: boolean }, o: MutateOpts = {}) {
   return mutate(id, (p) => {
-    Object.assign(p.tracks.captions, Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)));
+    const words = a.style && a.style !== p.tracks.captions.style && a.wordsPerLine === undefined ? CAPTION_STYLES[a.style]?.words : undefined;
+    Object.assign(p.tracks.captions, Object.fromEntries(Object.entries({ ...a, wordsPerLine: a.wordsPerLine ?? words }).filter(([, v]) => v !== undefined)));
     rebuildCaptions(p);
   }, o);
 }
@@ -562,7 +654,7 @@ export async function checkProject(id: string) {
   return withProject(id, () => check(buildDir(id)));
 }
 
-export interface Job { id: string; projectId: string; kind: "export"; state: "queued" | "running" | "done" | "error"; progress?: ExportProgress; file?: string; url?: string; error?: string; result?: unknown }
+export interface Job { id: string; projectId: string; kind: "export" | "shorts"; state: "queued" | "running" | "done" | "error"; progress?: ExportProgress; file?: string; url?: string; error?: string; result?: unknown }
 const jobs = new Map<string, Job>();
 export const getJob = (jobId: string) => jobs.get(jobId);
 export const projectJobs = (id: string) => [...jobs.values()].filter((j) => j.projectId === id);

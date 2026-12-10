@@ -31,6 +31,16 @@ export const HF_ENV = {
 
 const sec = (frames: number, fps: number) => +(frames / fps).toFixed(4);
 
+/** A crop path's x at source second t: straight between keys, held before the first and after the last. */
+export function pathAt(path: [number, number][], t: number): number {
+  if (t <= path[0][0]) return path[0][1];
+  for (let i = 1; i < path.length; i++) {
+    const [t0, x0] = path[i - 1], [t1, x1] = path[i];
+    if (t <= t1) return t1 === t0 ? x1 : x0 + ((x1 - x0) * (t - t0)) / (t1 - t0);
+  }
+  return path[path.length - 1][1];
+}
+
 export function stylePackOf(p: ProjectManifest): StylePack | undefined {
   return p.stylePacks.find((s) => s.id === p.config.stylePackId);
 }
@@ -133,9 +143,28 @@ export async function writeProject(input: unknown, dir: string): Promise<Project
     const timing = `data-start="${s(c.startFrame)}" data-duration="${s(c.durationFrames)}" data-track-index="0"`;
     if (a.kind === "image") return zoomed(c, `<img id="${c.id}" class="clip" src="${assetFile(a.id, a.path)}" ${timing} alt="" style="${fill};object-fit:cover;z-index:1">`);
     const sound = c.hasAudio ? 'data-has-audio="true"' : "muted";
-    if (c.crop?.x2 !== undefined) push.push(`tl.fromTo("#${c.id}", { objectPosition: "${+(c.crop.x * 100).toFixed(2)}% 50%" }, { objectPosition: "${+(c.crop.x2 * 100).toFixed(2)}% 50%", duration: ${s(c.durationFrames)}, ease: "none", immediateRender: false }, ${s(c.startFrame)});`);
-    const fit = c.crop ? `object-fit:cover;object-position:${+(c.crop.x * 100).toFixed(2)}% 50%` : "object-fit:contain";
-    return zoomed(c, `<video id="${c.id}" class="clip" src="${assetFile(a.id, a.path)}" ${timing} data-media-start="${s(c.mediaStartFrame)}" ${sound} playsinline style="${fill};${fit};z-index:1"></video>`);
+    const pct = (x: number) => `${+(x * 100).toFixed(2)}% 50%`;
+    const pos = (from: number, to: number, dur: number, at: number) => push.push(`tl.fromTo("#${c.id}", { objectPosition: "${pct(from)}" }, { objectPosition: "${pct(to)}", duration: ${+dur.toFixed(4)}, ease: "none", immediateRender: false }, ${+at.toFixed(4)});`);
+    const path = c.crop?.path?.length ? c.crop.path : null;
+    const m0 = c.mediaStartFrame / fps, m1 = m0 + c.durationFrames / fps;
+    const x0 = path ? pathAt(path, m0) : c.crop?.x ?? 0.5;
+    if (path) for (let i = 1; i < path.length; i++) { // only the glides inside this clip's piece of the source
+      const ta = Math.max(path[i - 1][0], m0), tb = Math.min(path[i][0], m1);
+      if (tb > ta && path[i - 1][1] !== path[i][1]) pos(pathAt(path, ta), pathAt(path, tb), tb - ta, s(c.startFrame) + ta - m0);
+    }
+    else if (c.crop?.x2 !== undefined) pos(c.crop.x, c.crop.x2, s(c.durationFrames), s(c.startFrame));
+    const src = `src="${assetFile(a.id, a.path)}" ${timing} data-media-start="${s(c.mediaStartFrame)}"`;
+    const split = c.crop?.split && height > width && a.width && a.height ? c.crop.split : null;
+    if (split) {
+      // top half: the picture; bottom half: the same video again, scaled so the face fills it (muted, kept inside the frame)
+      const half = Math.round(height / 2);
+      const dw = Math.max(width / split.fw, (half * a.width!) / a.height!), dh = (dw * a.height!) / a.width!;
+      const left = Math.min(0, Math.max(width - dw, width / 2 - split.fx * dw)), top = Math.min(0, Math.max(half - dh, half / 2 - split.fy * dh));
+      return zoomed(c, `<video id="${c.id}" class="clip" ${src} ${sound} playsinline style="position:absolute;left:0;top:0;width:${width}px;height:${half}px;object-fit:cover;object-position:${pct(x0)};z-index:1"></video>`
+        + `<div id="${c.id}_face" style="position:absolute;left:0;top:${half}px;width:${width}px;height:${height - half}px;overflow:hidden;z-index:1"><video id="${c.id}_cam" class="clip" ${src} muted playsinline style="position:absolute;left:${Math.round(left)}px;top:${Math.round(top)}px;width:${Math.round(dw)}px;height:${Math.round(dh)}px"></video></div>`);
+    }
+    const fit = c.crop ? `object-fit:cover;object-position:${pct(x0)}` : "object-fit:contain";
+    return zoomed(c, `<video id="${c.id}" class="clip" ${src} ${sound} playsinline style="${fill};${fit};z-index:1"></video>`);
   });
   const shots = p.tracks.animation.map(
     (c, i) => `<div id="${c.id}" data-composition-id="${c.id}" data-composition-src="compositions/${c.id}.html" data-start="${s(c.startFrame)}" data-duration="${s(c.durationFrames)}" data-track-index="1" data-track-kind="graphics" data-width="${width}" data-height="${height}" style="z-index:${2 + i}"></div>`,
@@ -169,7 +198,7 @@ ${[...videos, ...shots, ...captions, ...audios].join("\n")}
     await writeFile(join(dir, "compositions", `${shot.id}.html`), html);
     shot.contentHash = shotHash(shot, p);
   }
-  if (captionsOn) await writeFile(join(dir, "compositions", `${CAPTIONS_ID}.html`), captionsScene(p.tracks.captions, p.config));
+  if (captionsOn) await writeFile(join(dir, "compositions", `${CAPTIONS_ID}.html`), captionsScene(p.tracks.captions, { ...p.config, seam: p.tracks.video.some((c) => c.crop?.split) }));
   return p;
 }
 
@@ -220,4 +249,4 @@ export async function render(dir: string, out: string, range?: { startFrame: num
 }
 
 export { patchElement, type ElementPatch } from "./patch.ts";
-export { CAPTIONS_ID } from "./captions.ts";
+export { CAPTIONS_ID, CAPTION_STYLES, hookCardScene } from "./captions.ts";
