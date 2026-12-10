@@ -6,6 +6,8 @@ import { ART_STYLES, LIBRARY_ENHANCE, LIBRARY_GENERAL, LIBRARY_SOURCE, artStyle,
 import * as access from "./access.ts";
 import * as accounts from "./accounts.ts";
 import * as auto from "./autopilot.ts";
+import * as doc from "./documentary.ts";
+import * as oauth from "./oauth.ts";
 import type { Brain } from "./agents.ts";
 import * as ops from "./ops.ts";
 import { HOME, events, projectDir, readStacks } from "./store.ts";
@@ -30,8 +32,17 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
 
   r.get("/me", wrap(async (_req, res) => {
     const u = who(res);
-    return { accounts: access.accountsOn(), user: u, usage: u ? accounts.usage(u) : null, plans: accounts.PLANS };
+    return { accounts: access.accountsOn(), user: u, usage: u ? { ...accounts.usage(u), storageUsed: await access.storageUsed(u) } : null, plans: accounts.PLANS };
   }));
+  // OAuth consent (the page Claude sends the user to when adding Edigator as a connector)
+  r.get("/oauth/request/:reqId", wrap(async (req, res) => {
+    signedIn(res);
+    const p = oauth.pendingRequest(String(req.params.reqId));
+    if (!p) throw new ops.NotFound("This sign-in request has expired. Start connecting again from Claude.");
+    return { clientName: p.client.client_name ?? "An app", redirectHost: p.redirectHost };
+  }));
+  r.post("/oauth/decide", wrap(async (req, res) => ({ redirect: oauth.decide(String(req.body?.id ?? ""), signedIn(res).id, req.body?.allow === true) })));
+  r.post("/oauth/revoke-all", wrap(async (_req, res) => ({ revoked: oauth.revokeAll(signedIn(res).id) })));
   r.get("/keys", wrap(async (_req, res) => accounts.listKeys(signedIn(res).id)));
   r.post("/keys", wrap(async (req, res) => accounts.createKey(signedIn(res).id, req.body?.name)));
   r.delete("/keys/:keyId", wrap(async (req, res) => {
@@ -77,10 +88,12 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
     req.on("close", () => { clearInterval(beat); events.off("project", onProject); events.off("job", onJob); });
   });
 
-  r.post("/projects/:id/upload", wrap(async (req) => {
+  r.post("/projects/:id/upload", wrap(async (req, res) => {
     const name = String(req.query.name ?? "");
     if (!name) throw new Error("?name= is required");
-    return ops.uploadAsset(id(req), name, req, by);
+    const max = await access.uploadAllowance(who(res));
+    if (Number(req.get("content-length")) > max) throw Object.assign(new Error(`That file is larger than your plan allows here (${Math.floor(max / 1e6)} MB).`), { status: 413 });
+    return ops.uploadAsset(id(req), name, req, by, max); // the stream is counted too: Content-Length can lie
   }));
 
   r.post("/projects/:id/clips", wrap(async (req) => ops.addMediaClip(id(req), req.body, { expectedVersion: ver(req), by })));
@@ -89,6 +102,11 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
   r.delete("/projects/:id/clips/:clipId", wrap(async (req) => ops.removeClip(id(req), String(req.params.clipId), { expectedVersion: ver(req), by })));
   r.post("/projects/:id/beat-edit", wrap(async (req) => ops.beatEdit(id(req), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/clips/:clipId/rough-cut", wrap(async (req) => ops.roughCut(id(req), String(req.params.clipId), req.body ?? {}, { expectedVersion: ver(req), by })));
+
+  r.get("/projects/:id/clips/:clipId/transcript", wrap(async (req) => ops.getTranscript(id(req), String(req.params.clipId))));
+  r.post("/projects/:id/clips/:clipId/cut-words", wrap(async (req) => ops.cutWords(id(req), String(req.params.clipId), req.body ?? {}, { expectedVersion: ver(req), by })));
+  r.post("/projects/:id/clips/:clipId/restore-words", wrap(async (req) => ops.restoreWords(id(req), String(req.params.clipId), req.body ?? {}, { expectedVersion: ver(req), by })));
+  r.post("/projects/:id/clips/:clipId/cleanup", wrap(async (req) => ops.cleanupSpeech(id(req), String(req.params.clipId), req.body ?? {}, { expectedVersion: ver(req), by })));
 
   r.post("/projects/:id/shots/cartridge", wrap(async (req) => ops.insertCartridge(id(req), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/shots/code", wrap(async (req) => ops.upsertCodeScene(id(req), req.body, { expectedVersion: ver(req), by })));
@@ -122,7 +140,22 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
   }));
   r.get("/projects/:id/shorts", wrap(async (req) => ({ shorts: (await ops.shortsOf(id(req))).map((q) => ({ projectId: q.id, ...q.config.short })) })));
   r.post("/projects/:id/shorts/export", wrap(async (req, res) => access.exportShortsFor(who(res), id(req), Array.isArray(req.body?.projectIds) ? req.body.projectIds.map(String) : undefined)));
-  r.post("/projects/:id/voiceover", wrap(async (req) => ops.makeVoiceover(id(req), req.body ?? {}, by)));
+  r.post("/projects/:id/voiceover", wrap(async (req) => ops.makeVoiceover(id(req), { script: String(req.body?.script ?? ""), voice: req.body?.voice, speed: req.body?.speed, gapSec: req.body?.gapSec }, by)));
+  // a whole documentary from a script, in a new project; follow it at GET /documentary/:runId
+  r.get("/documentary/looks", wrap(async () => Object.entries(doc.LOOKS).map(([lookId, l]) => ({ id: lookId, title: l.title, blurb: l.blurb, aspect: l.aspect }))));
+  r.post("/documentary", wrap(async (req, res) => {
+    const a = doc.DocArgs.parse(req.body ?? {});
+    const base = a.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+|-+$/g, "").slice(0, 36) || "documentary";
+    const p = await access.createFor(who(res), doc.docProjectArgs(`${base}-${Math.random().toString(36).slice(2, 6)}`, a), by);
+    const exp = req.body?.export === true;
+    return doc.startDocumentary(p.id, a, { by, then: exp ? async () => access.exportFor(who(res), p.id).job.id : undefined }).run;
+  }));
+  r.get("/documentary/:runId", wrap(async (_req, res) => {
+    const run = doc.getRun(String(_req.params.runId));
+    if (!run) throw new ops.NotFound("no such run");
+    access.assertOwns(who(res), run.projectId);
+    return run;
+  }));
   r.get("/pipeline", wrap(async () => { if (access.accountsOn()) throw new ops.NotFound("not found"); return auto.stats(); })); // the local owner's view of every run
 
   r.get("/jobs/:jobId", wrap(async (req, res) => {

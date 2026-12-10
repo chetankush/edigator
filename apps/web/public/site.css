@@ -338,3 +338,24 @@ dialog.wl .msg.err { color: #c0262d; }
 .pic { --t: rgba(0,0,0,.1); display: inline-block; padding-bottom: .12em; margin-bottom: -.12em; background: linear-gradient(var(--t), var(--t)), url(/img/headline.jpg) center / cover; -webkit-background-clip: text; background-clip: text; color: transparent; }
 :root[data-theme=dark] .pic { --t: rgba(255,255,255,.2); }
 @media (forced-colors: active) { .pic { background: none; color: CanvasText; } }
+
+/* sales pages: demo slot, steps, feature list, requirements, skip link */
+.skip { position: absolute; left: -9999px; top: 8px; z-index: 100; padding: 10px 16px; border-radius: 10px; background: var(--ink); color: var(--bg); }
+.skip:focus { left: 8px; }
+.small { font-size: 14px; }
+.cta-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin: 34px 0 12px; }
+.demo { margin: 56px auto 0; max-width: 960px; }
+.demo video, .demo-slot { width: 100%; aspect-ratio: 16 / 9; border-radius: 22px; box-shadow: var(--shadow-lg); background: #0b0b0c; }
+.demo-slot { display: grid; place-content: center; gap: 8px; text-align: center; color: #f5f5f7; padding: 24px; }
+.demo-slot span { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.demo-slot small { color: #a1a1a6; font-size: 15px; }
+.steps { list-style: none; counter-reset: s; margin: 44px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.steps li { counter-increment: s; background: var(--soft); border-radius: var(--r-md); padding: 28px; display: grid; gap: 8px; align-content: start; }
+.steps li::before { content: counter(s); width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: var(--bg); font-weight: 600; }
+.steps b, .feats b { font-size: 19px; letter-spacing: -0.02em; }
+.steps span, .feats span { color: var(--ink-2); line-height: 1.55; }
+.feats { list-style: none; margin: 36px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 28px 32px; }
+.feats li { display: grid; gap: 6px; align-content: start; border-top: 1px solid var(--line); padding-top: 18px; }
+.compare tr.us { background: var(--brand-soft); }
+.compare tbody th { text-align: left; font-weight: 600; }
+.req { color: var(--ink-2); line-height: 1.9; padding-left: 20px; }

@@ -2,11 +2,11 @@
 // the two never drift apart because they are the same functions.
 import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
-import type { Readable } from "node:stream";
+import { Transform, type Readable } from "node:stream";
 import {
   CAPTION_STYLE_IDS, ProjectManifest, applyRoughCut, allClips, projectEndFrame, rebuildCaptions,
   type ShotClip, type Transcript,
@@ -23,6 +23,7 @@ import {
   readStacks, save, withProject, writeStacks,
 } from "./store.ts";
 import { cardText, findMoments, scoreClip, wordsBetween } from "./agents.ts";
+import * as speech from "./speech.ts";
 
 const Hex = z.string().regex(/^#[0-9a-f]{6}$/i, "a colour like #3f7fd6");
 
@@ -178,7 +179,7 @@ export function assetPathAllowed(path: string): boolean {
   return roots.some((r) => !relative(r, resolve(path)).startsWith(".."));
 }
 
-export async function addAsset(id: string, a: { assetId: string; path: string; kind?: "video" | "audio" | "image" }, by?: string) {
+export async function addAsset(id: string, a: { assetId: string; path: string; kind?: "video" | "audio" | "image"; music?: boolean }, by?: string) {
   if (!isAbsolute(a.path) || !existsSync(a.path)) throw new Error(`no file at ${a.path} (give an absolute path)`);
   if (!assetPathAllowed(a.path)) throw new Error(`files may only come from the allowed asset folders`);
   const kind = a.kind ?? kindOf(a.path);
@@ -187,7 +188,7 @@ export async function addAsset(id: string, a: { assetId: string; path: string; k
   const p = await mutate(id, (p) => {
     p.assets[a.assetId] = { id: a.assetId, kind, path: a.path, durationSec: facts.durationSec, hasAudio: facts.hasAudio, width: facts.width, height: facts.height };
   }, { by });
-  if (kind !== "image") void ingest(id, a.assetId, a.path, kind).catch((e) => events.emit("job", { id: `ingest-${a.assetId}`, projectId: id, kind: "ingest", state: "error", error: String(e) }));
+  if (kind !== "image") void ingest(id, a.assetId, a.path, kind, a.music).catch((e) => events.emit("job", { id: `ingest-${a.assetId}`, projectId: id, kind: "ingest", state: "error", error: String(e) }));
   return { assetId: a.assetId, kind, durationSec: facts.durationSec, durationFrames: facts.durationSec ? Math.floor(facts.durationSec * p.config.fps) : null, version: p.version };
 }
 
@@ -195,7 +196,7 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ingesting = new Map<string, Promise<void>>();
 
 /** Background ingest: proxy, waveform, silences, and a transcript when a local model is installed. */
-export function ingest(id: string, assetId: string, path: string, kind: "video" | "audio"): Promise<void> {
+export function ingest(id: string, assetId: string, path: string, kind: "video" | "audio", music = false): Promise<void> {
   const key = `${id}/${assetId}`;
   const job = (async () => {
     const jobId = `ingest-${assetId}`;
@@ -213,7 +214,7 @@ export function ingest(id: string, assetId: string, path: string, kind: "video" 
     }
     const beats = kind === "audio" ? await detectBeats(path) : null;
     emit("running", { step: "transcript" });
-    const transcript = process.env.EDIGATOR_NO_TRANSCRIBE === "1" ? null : await transcribe(path, HF_BIN_PATH, HF_ENV);
+    const transcript = process.env.EDIGATOR_NO_TRANSCRIBE === "1" || music ? null : await transcribe(path, HF_BIN_PATH, HF_ENV); // a music bed has no words to find
     await mutate(id, (p) => {
       const a = p.assets[assetId];
       if (!a || a.path !== path) return; // replaced or removed meanwhile
@@ -232,7 +233,7 @@ export async function ingested(id: string, assetId: string) {
 }
 
 /** Save an uploaded stream into the project's media folder and register it. */
-export async function uploadAsset(id: string, fileName: string, body: Readable, by?: string) {
+export async function uploadAsset(id: string, fileName: string, body: Readable, by?: string, maxBytes = Infinity) {
   await load(id); // 404 before writing anything
   const ext = extname(fileName).toLowerCase();
   if (!KIND_BY_EXT[ext]) throw new Error(`unsupported file type ${ext || "(none)"}`);
@@ -240,8 +241,18 @@ export async function uploadAsset(id: string, fileName: string, body: Readable, 
   const assetId = `${/^[a-z]/.test(stem) ? "" : "a-"}${stem}-${randomUUID().slice(0, 6)}`;
   await mkdir(mediaDir(id), { recursive: true });
   const path = join(mediaDir(id), `${assetId}${ext}`);
-  await pipeline(body, createWriteStream(path));
-  if ((await stat(path)).size === 0) throw new Error("empty upload");
+  let bytes = 0;
+  const limit = new Transform({ transform(chunk, _enc, cb) {
+    bytes += chunk.length;
+    cb(bytes > maxBytes ? Object.assign(new Error(`file is larger than ${Math.floor(maxBytes / 1e6)} MB`), { status: 413 }) : null, chunk);
+  } });
+  try {
+    await pipeline(body, limit, createWriteStream(path));
+    if ((await stat(path)).size === 0) throw new Error("empty upload");
+  } catch (e) {
+    await rm(path, { force: true }); // no half files left behind
+    throw e;
+  }
   return addAsset(id, { assetId, path }, by);
 }
 
@@ -339,19 +350,20 @@ export function narrationOf(script: string): string[] {
 }
 
 /** A voice for the film from its script, made on this computer (Kokoro; no keys). Lands on the audio track as the voice. */
-export async function makeVoiceover(id: string, a: { script: string; voice?: string; speed?: number; gapSec?: number }, by?: string) {
+export async function makeVoiceover(id: string, a: { script: string; voice?: string; speed?: number; gapSec?: number; lines?: string[]; gaps?: number[]; speak?: typeof speak }, by?: string) {
   await load(id);
-  const lines = narrationOf(a.script);
+  const lines = a.lines ?? narrationOf(a.script);
   if (!lines.length) throw new Error("The script has nothing to say.");
   await mkdir(mediaDir(id), { recursive: true });
   const assetId = `voiceover-${randomUUID().slice(0, 6)}`;
   const path = join(mediaDir(id), `${assetId}.wav`);
-  const made = await speak(lines, path, { voice: a.voice, speed: a.speed, gapSec: a.gapSec });
+  const made = await (a.speak ?? speak)(lines, path, { voice: a.voice, speed: a.speed, gapSec: a.gapSec, gaps: a.gaps });
   if (!made) throw new Error("The local voice isn't installed. It needs Python with kokoro-onnx and the Kokoro model (see EDIGATOR_KOKORO).");
-  const asset = await addAsset(id, { assetId, path }, by);
+  await addAsset(id, { assetId, path }, by);
   await ingested(id, assetId);
   const q = await addMediaClip(id, { track: "audio", clipId: assetId, assetId, startFrame: 0, role: "voice" }, { by });
-  return { assetId, durationSec: made.durationSec, lines: lines.length, words: q.assets[assetId]?.transcript?.length ?? 0, version: q.version };
+  // spans: when each line is spoken, in seconds of the voice file
+  return { assetId, durationSec: made.durationSec, lines: lines.length, spans: made.lines, words: q.assets[assetId]?.transcript?.length ?? 0, version: q.version };
 }
 
 export const ShortsOptions = z.object({
@@ -571,6 +583,30 @@ export async function roughCut(id: string, clipId: string, a: { minSilenceSec?: 
   return { removedFrames: removed, removedSec: +(removed / p.config.fps).toFixed(2), pieces: keep.length, fillersRemoved: fillers.length, version: p.version };
 }
 
+// Text-based editing: the words of a clip's recording, and cuts made by deleting words (see speech.ts).
+export const getTranscript = async (id: string, clipId: string) => speech.transcriptOf(await load(id), clipId);
+
+async function speechEdit<T extends { removedSec: number }>(id: string, edit: (p: ProjectManifest) => T, o: MutateOpts) {
+  let r!: T;
+  const p = await mutate(id, (p) => { r = edit(p); }, o);
+  return { ...r, version: p.version };
+}
+const WordRanges = z.array(z.tuple([z.number().int().min(0), z.number().int().min(0)])).max(20000)
+  .describe("word indexes from get_transcript, as inclusive [from, to] pairs");
+export const CutWordsInput = z.object({ ranges: WordRanges.optional(), text: z.string().max(500).optional().describe("cut every kept occurrence of this phrase") });
+export const CleanupInput = z.object({
+  fillers: z.boolean().optional().describe("cut um, uh, er, ah, hmm (default true)"),
+  aggressive: z.boolean().optional().describe("also cut \"you know\", \"I mean\" and \"like\" when set off by commas"),
+  retakes: z.boolean().optional().describe("cut false starts, keeping the last take (default true)"),
+  maxPauseSec: z.number().min(0.1).max(5).optional().describe("shorten pauses longer than this to this length"),
+});
+export const cutWords = (id: string, clipId: string, a: z.input<typeof CutWordsInput>, o: MutateOpts = {}) =>
+  speechEdit(id, (p) => speech.cutWords(p, clipId, CutWordsInput.parse(a)), o);
+export const restoreWords = (id: string, clipId: string, a: { ranges?: [number, number][] } = {}, o: MutateOpts = {}) =>
+  speechEdit(id, (p) => speech.restoreWords(p, clipId, z.object({ ranges: WordRanges.optional() }).parse(a)), o);
+export const cleanupSpeech = (id: string, clipId: string, a: z.input<typeof CleanupInput> = {}, o: MutateOpts = {}) =>
+  speechEdit(id, (p) => speech.cleanupSpeech(p, clipId, CleanupInput.parse(a)), o);
+
 export async function importTranscript(id: string, assetId: string, words: unknown, o: MutateOpts = {}) {
   const t = parseTranscript(typeof words === "string" ? JSON.parse(await readFile(words, "utf8")) : words);
   if (!t) throw new Error("no words found in the transcript");
@@ -661,11 +697,13 @@ export const getJob = (jobId: string) => jobs.get(jobId);
 export const projectJobs = (id: string) => [...jobs.values()].filter((j) => j.projectId === id);
 
 /** Start an export in the background; resolves when it finishes (await it, or follow its events). */
-export function startExport(id: string, a: { name?: string; finish?: { maxHeight?: number; watermark?: string } } = {}): { job: Job; done: Promise<Job> } {
+/** slot: wait for a place in a queue first (the job stays "queued"); its release runs when the export ends. */
+export function startExport(id: string, a: { name?: string; finish?: { maxHeight?: number; watermark?: string }; slot?: () => Promise<() => void> } = {}): { job: Job; done: Promise<Job> } {
   const job: Job = { id: `export-${randomUUID().slice(0, 8)}`, projectId: id, kind: "export", state: "queued" };
   jobs.set(job.id, job);
   const emit = () => events.emit("job", { ...job });
-  const done = withProject(id, () => load(id)).then(async (p) => {
+  let release = () => {};
+  const done = (a.slot ? a.slot() : Promise.resolve(release)).then((r) => { release = r; return withProject(id, () => load(id)); }).then(async (p) => {
     job.state = "running"; emit();
     const name = `${(a.name ?? `${p.id}-v${p.version}`).replace(/[^a-zA-Z0-9._-]+/g, "-")}.mp4`;
     const file = join(exportsDir(id), name);
@@ -683,6 +721,6 @@ export function startExport(id: string, a: { name?: string; finish?: { maxHeight
     Object.assign(job, { state: "error", error: e instanceof Error ? e.message : String(e) });
     emit();
     return job;
-  });
+  }).finally(() => release());
   return { job, done };
 }

@@ -5,6 +5,8 @@ import { z } from "zod";
 import { ART_GROUPS, ART_STYLES, LIBRARY_GENERAL, SCRIPT_RULE, VIDEO_TYPES, artStyle, artStyleSummary, recommendArtStyles, styleLibrary, videoType } from "@editor/cartridges";
 import * as access from "./access.ts";
 import { AutoOptions, startAuto } from "./autopilot.ts";
+import * as doc from "./documentary.ts";
+import * as find from "./finders.ts";
 import * as ops from "./ops.ts";
 import { CAPTION_STYLES } from "@editor/hyperframes-bridge";
 import { CAPTION_STYLE_IDS, Crop } from "@editor/schema";
@@ -135,6 +137,26 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
     removeFillers: z.boolean().default(true), expectedVersion: Version,
   }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.roughCut(projectId, clipId, a, { expectedVersion, by })));
 
+  tool("get_transcript", "Read what is said in a video or audio clip, word by word: each word's index i, text, source times, whether it is cut, and its film frame. Fillers are flagged. Pieces of one recording left by earlier cuts are read (and edited) as one.", {
+    projectId: Id, clipId: Id,
+  }, async ({ projectId, clipId }) => {
+    const t = await ops.getTranscript(projectId, clipId);
+    return ok({ ...t, words: t.words.map((w) => `${w.i}${w.cut ? "x" : ""}${w.filler ? "*" : ""}:${w.text}`).join(" "),
+      key: "index:word; x = cut, * = filler. Pass indexes to cut_words / restore_words." });
+  });
+
+  tool("cut_words", "Edit by text: cut words out of a clip (by index ranges from get_transcript, or every time a phrase is said). The video is cut there and later clips move up. Undo with undo.", {
+    projectId: Id, clipId: Id, ...ops.CutWordsInput.shape, expectedVersion: Version,
+  }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.cutWords(projectId, clipId, a, { expectedVersion, by })));
+
+  tool("restore_words", "Bring cut words back (by index ranges from get_transcript); no ranges brings back the whole recording.", {
+    projectId: Id, clipId: Id, ranges: ops.CutWordsInput.shape.ranges, expectedVersion: Version,
+  }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.restoreWords(projectId, clipId, a, { expectedVersion, by })));
+
+  tool("cleanup_speech", "One-click speech cleanup on a clip with a transcript: cut filler words, false starts (keeps the last take) and shorten long pauses. Returns what was cut and the seconds saved.", {
+    projectId: Id, clipId: Id, ...ops.CleanupInput.shape, expectedVersion: Version,
+  }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.cleanupSpeech(projectId, clipId, a, { expectedVersion, by })));
+
   tool("import_transcript", "Attach word timings to an asset (when no local speech model is installed): [{text,start,end}] in seconds of the source.", {
     projectId: Id, assetId: Id, words: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() })),
   }, async ({ projectId, assetId, words }) => ok(short(await ops.importTranscript(projectId, assetId, words, { by }))));
@@ -215,6 +237,40 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
       if (!r || r.status === "error") throw new Error(r?.error ?? "the project was deleted");
       return ok({ ...r.report, steps: r.steps });
     });
+
+  tool("make_documentary", `Make a whole faceless documentary from a script in one go, in a new project: a local voice, a new shot every 2.5 to 4 seconds, a scene picked for each beat (number: counter or news board; share: split bar; years: timeline; a named place: satellite dive; a sourced figure: record page; otherwise an archive photo), free public-domain/CC pictures and satellite plates, a CC music bed under the voice, CREDITS.md, the HyperFrames check and a still of every shot measured for black or empty frames (bad shots are swapped). Takes a few minutes. Pass beats to direct it yourself: each beat is spoken in order and can name a scene, a cartridge with props, a picture search, a picture asset or a place (lat/lon). Looks: ${Object.entries(doc.LOOKS).map(([k, l]) => `${k} (${l.title})`).join(", ")}. Look at the returned contact sheet, then fix shots with update_clip or insert_cartridge_shot.`, {
+    ...doc.DocShape.shape, export: z.boolean().default(false).describe("also render the MP4 (about 5 minutes per 40 seconds of film)"),
+  }, async ({ export: exp, ...input }) => {
+    const a = doc.DocArgs.parse(input);
+    const base = a.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+|-+$/g, "").slice(0, 36) || "documentary";
+    const p = await access.createFor(who, doc.docProjectArgs(`${base}-${Math.random().toString(36).slice(2, 6)}`, a), by);
+    const r = await doc.makeDocumentary(p.id, a, { by });
+    const job = exp ? await access.exportFor(who, p.id).done : undefined;
+    const sheet = await readFile(r.stills).catch(() => null);
+    return { content: [...(sheet ? [{ type: "image" as const, data: sheet.toString("base64"), mimeType: "image/jpeg" }] : []),
+      { type: "text" as const, text: JSON.stringify({ ...r, ...(job ? { export: job.state === "done" ? { file: job.file, url: job.url } : { error: job.error } } : {}) }, null, 2) }] };
+  });
+
+  tool("find_images", "Search free pictures: Wikimedia Commons (public domain, CC0, CC BY, CC BY-SA only), the Library of Congress (no known restrictions) and NASA (public domain). Each result has its licence and the credit line to use. Add one with add_found_image.", {
+    query: z.string().min(2).max(120), sources: z.array(z.enum(["wikimedia", "loc", "nasa"])).optional(), limit: z.number().int().min(1).max(20).default(6),
+  }, async ({ query, sources, limit }) => ok(await find.findImages(query, { sources, limit })));
+
+  tool("add_found_image", "Download a picture from find_images into the project (checked: it decodes and isn't an error page) and add its credit to CREDITS.md.", {
+    projectId: Id, source: z.enum(["wikimedia", "loc", "nasa"]), url: z.string().url(), title: z.string().max(200), page: z.string().max(400), licence: z.string().max(80), author: z.string().max(300), credit: z.string().max(500),
+  }, async ({ projectId, ...f }) => {
+    // only the hosts these sources serve pictures from, and only free licences
+    if (!/^https:\/\/(upload\.wikimedia\.org|tile\.loc\.gov|www\.loc\.gov|images-assets\.nasa\.gov)\//.test(f.url)) throw new Error("that URL is not from Wikimedia Commons, the Library of Congress or NASA");
+    if (!find.freeLicence(f.licence) && !/^(no known restrictions|public domain)/i.test(f.licence)) throw new Error(`"${f.licence}" is not a licence we can use (public domain, CC0, CC BY or CC BY-SA)`);
+    return ok(await find.addFoundImage(projectId, f, by));
+  });
+
+  tool("add_satellite_plates", "Satellite and aerial pictures of a place, widest first, framed for the project (NASA Blue Marble from orbit, USGS aerials up close; USGS covers the United States only, so elsewhere only the wide plates come back). Use the asset ids as doc-satellite plates.", {
+    projectId: Id, lat: z.number().min(-85).max(85), lon: z.number().min(-180).max(180), name: z.string().max(40).optional(),
+  }, async ({ projectId, ...a }) => { const p = await ops.getProject(projectId); return ok(await find.addSatellitePlates(projectId, { ...a, width: p.config.width, height: p.config.height }, by)); });
+
+  tool("add_music", `Add a Creative Commons music bed (Kevin MacLeod, CC BY 4.0, credited in CREDITS.md) to the project as an asset; place it with add_media_clip role "music" (it ducks under the voice). Tracks: ${find.MUSIC.map((m) => `${m.title} (${m.mood})`).join(", ")}.`, {
+    projectId: Id, mood: z.enum(find.MUSIC_MOODS).optional(), title: z.string().max(60).optional(),
+  }, async ({ projectId, ...a }) => ok(await find.addMusic(projectId, a, by)));
 
   tool("undo", "Undo the last change to the project.", { projectId: Id }, async ({ projectId }) => ok(short(await ops.undo(projectId, by))));
   tool("redo", "Redo the last undone change.", { projectId: Id }, async ({ projectId }) => ok(short(await ops.redo(projectId, by))));
