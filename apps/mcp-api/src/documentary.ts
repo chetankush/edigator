@@ -561,15 +561,17 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
   const findFootage = async (i: number, q: PlannedBeat): Promise<{ assetId: string; tag: string } | null> => {
     const mode = a.broll ?? "mix", dur = (i + 1 < beats.length ? starts[i + 1] : tEnd) - starts[i];
     if (mode === "stills" || q.scene === "object" || q.imageAssetId || (mode === "mix" && pictureBeats++ % 2) || dur > find.CLIP_SEC - 0.2) return null;
-    for (const query of [...new Set([q.imageQuery, searchWords(beats[i].sentence ?? beats[i].text, 2), a.title].filter(Boolean))] as string[]) {
+    for (const query of [...new Set([q.imageQuery, a.title].filter(Boolean))] as string[]) {
       if (!filmCache.has(query)) filmCache.set(query, await find.findVideos(query, { limit: 4 }).then((r) => { notes.push(...r.skipped.map((s) => `video search: ${s}`)); return r.results; }).catch(() => []));
       const words = query.toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !/^\d+s?$/.test(w));
-      for (const f of filmCache.get(query)!.filter((f) => !used.has(f.url) && (f.durationSec ?? find.CLIP_SEC) >= dur && !/cartoon|animated|animation/i.test(f.about ?? "") && words.some((w) => `${f.title} ${f.about ?? ""}`.toLowerCase().includes(w)))) {
+      for (const f of filmCache.get(query)!.filter((f) => !used.has(f.url) && (f.durationSec ?? find.CLIP_SEC) >= dur && !/cartoon|animated|animation/i.test(f.about ?? "")
+        // footage must match two of the search words (one, for a one-word search): a single shared word finds anything
+        && words.filter((w) => `${f.title} ${f.about ?? ""}`.toLowerCase().includes(w)).length >= Math.min(2, words.length))) {
         used.add(f.url);
         try {
           const r = await find.addFoundVideo(projectId, f, by);
           if (r.durationSec >= dur) return { assetId: r.assetId, tag: `FILM · ${{ archive: "PRELINGER ARCHIVES", wikimedia: "WIKIMEDIA COMMONS", nasa: "NASA" }[f.source]}` };
-        } catch (e) { notes.push(`skipped a video: ${e instanceof Error ? e.message.slice(0, 160) : e}`); }
+        } catch (e) { notes.push(`skipped a video: ${e instanceof Error ? e.message.slice(-200) : e}`); }
       }
     }
     return null;

@@ -208,11 +208,11 @@ const seconds = (len: unknown) => String(len ?? "").split(":").reduce((a, x) => 
 const one = (v: unknown) => strip(String([v].flat()[0] ?? ""));
 
 export async function searchArchive(query: string, limit = 6): Promise<FoundVideo[]> {
-  const words = query.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter(Boolean).slice(0, 6);
+  const words = query.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2 && !/^(the|and|for|with|from)$/.test(w)).slice(0, 5);
   if (!words.length) return [];
-  const w = words.join(" ");
-  // the words must be in what the film is about, not only somewhere in a review
-  const q = new URLSearchParams({ q: `collection:prelinger AND mediatype:movies AND licenseurl:* AND (title:(${w}) OR subject:(${w}) OR description:(${w}))`, rows: String(limit * 2), output: "json" });
+  // every word must be in what the film is about (its title, subjects or description), not only somewhere in a review
+  const about = words.map((w) => `(title:${w} OR subject:${w} OR description:${w})`).join(" AND ");
+  const q = new URLSearchParams({ q: `collection:prelinger AND mediatype:movies AND licenseurl:* AND ${about}`, rows: String(limit * 2), output: "json" });
   q.append("fl[]", "identifier");
   const ids: string[] = ((await getJson(`https://archive.org/advancedsearch.php?${q}`)).response?.docs ?? []).map((d: any) => String(d.identifier)).filter((id: string) => /^[\w.-]+$/.test(id));
   const out: FoundVideo[] = [];
@@ -273,6 +273,8 @@ export async function searchNasaVideo(query: string, limit = 6): Promise<FoundVi
   return out;
 }
 
+/** Footage made by a generative model is not archive footage: it never goes in a documentary. */
+export const generated = (f: Pick<FoundVideo, "title" | "about">) => /\b(sora|ai[- ]generated|generated (by|with) ai|artificial intelligence generated|midjourney|runway gen|veo ?\d|text[- ]to[- ]video|deepfake)\b/i.test(`${f.title} ${f.about ?? ""}`);
 const VIDEO_SEARCH = { archive: searchArchive, wikimedia: searchWikimediaVideo, nasa: searchNasaVideo };
 export type VideoSource = keyof typeof VIDEO_SEARCH;
 
@@ -281,7 +283,7 @@ export async function findVideos(query: string, o: { sources?: VideoSource[]; li
   const results: FoundVideo[] = [], skipped: string[] = [], limit = o.limit ?? 6;
   for (const s of o.sources ?? ["archive", "wikimedia", "nasa"]) {
     if (results.length >= limit) break;
-    try { results.push(...(await VIDEO_SEARCH[s](query, limit))); } catch (e) { skipped.push(`${s}: ${e instanceof Error ? e.message : e}`); }
+    try { results.push(...(await VIDEO_SEARCH[s](query, limit)).filter((f) => !generated(f))); } catch (e) { skipped.push(`${s}: ${e instanceof Error ? e.message : e}`); }
   }
   return { results: results.slice(0, limit), skipped };
 }
@@ -304,20 +306,33 @@ export async function fetchVideoClip(url: string, o: { width: number; height: nu
   const key = createHash("sha1").update(`${url}|${W}x${H}|${len}`).digest("hex").slice(0, 16), out = join(dir, `${key}.mp4`);
   if (existsSync(out)) return { path: out, durationSec: (await probe(out)).durationSec };
   const input = net.media(url), polite = async () => { if (/^https?:/.test(input)) await pace(new URL(input).host); };
-  await polite();
-  const info = await run("ffprobe", ["-v", "error", ...remote(input), "-show_entries", "format=duration,format_name:stream=codec_type,width,height", "-of", "json", input], { timeout: 60_000 })
-    .then((r) => JSON.parse(r.stdout)).catch(() => null);
+  let info: any = null, err = "";
+  // a host that is rate-limiting us fails the read outright: back off and try again
+  for (let n = 0; n < 3 && !info; n++) {
+    if (n) await net.sleep(6000 * n);
+    await polite();
+    info = await run("ffprobe", ["-v", "error", ...remote(input), "-show_entries", "format=duration,format_name:stream=codec_type,width,height", "-of", "json", input], { timeout: 60_000 })
+      .then((r) => JSON.parse(r.stdout)).catch((e) => { err = String(e.stderr || e.message).trim().split("\n").at(-1)!.slice(0, 120); return null; });
+    if (!/^https?:/.test(input)) break;
+  }
+  if (!info) throw new Error(`could not read ${url} (${err})`);
   const v = info?.streams?.find((s: any) => s.codec_type === "video"), dur = parseFloat(info?.format?.duration ?? "0");
   if (!v?.width || !v?.height || !(dur >= 2) || /image2|_pipe|gif|png|jpeg/.test(info.format?.format_name ?? "")) throw new Error(`not a video we can read: ${url}`);
   await mkdir(dir, { recursive: true });
   const why: string[] = [];
-  for (const at of [...new Set([0.3, 0.55, 0.15, 0.75].map((f) => +Math.max(0, Math.min(dur * f, dur - len)).toFixed(2)))]) {
+  // WebM/Ogg transcodes often have no seek index: a remote seek lands between keyframes and decodes garbage. Those are
+  // read from the start and cut on the output instead, so their windows stay within the first three minutes (at 480p, about 20 MB read at most)
+  const fromStart = /\.(webm|ogv|ogg)$/i.test(new URL(url).pathname);
+  const span = fromStart ? Math.min(dur, 180) : dur;
+  for (const at of [...new Set([0.3, 0.55, 0.15, 0.75].map((f) => +Math.max(0, Math.min(span * f, dur - len)).toFixed(2)))]) {
     const d = Math.min(len, dur - at), tmp = join(dir, `${key}.${randomUUID().slice(0, 6)}.tmp.mp4`);
+    const cut = () => run("ffmpeg", ["-v", "error", "-y", ...remote(input), ...(fromStart ? ["-i", input, "-ss", String(at)] : ["-ss", String(at), "-i", input]), "-t", d.toFixed(2), "-an", "-sn", "-dn",
+      "-vf", `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=30`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+      "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-fs", String(80 << 20), tmp], { timeout: 180_000 });
     await polite();
     try {
-      await run("ffmpeg", ["-v", "error", "-y", ...remote(input), "-ss", String(at), "-i", input, "-t", d.toFixed(2), "-an", "-sn", "-dn",
-        "-vf", `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=30`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-        "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-fs", String(80 << 20), tmp], { timeout: 180_000 });
+      // ffmpeg's range requests can trip a host's rate limit mid-read: wait and read the window once more
+      await cut().catch(async (e) => { if (!/429|Too Many|503|Input\/output|Server returned/i.test(String(e.stderr ?? e.message))) throw e; await net.sleep(15000); await polite(); return cut(); });
       const p = await probe(tmp);
       if (!p.hasVideo || p.durationSec < d - 0.6) { why.push(`${at}s: cut short`); continue; }
       const [a, b] = await Promise.all([gray(tmp, p.durationSec * 0.2), gray(tmp, p.durationSec * 0.8)]);
@@ -325,7 +340,7 @@ export async function fetchVideoClip(url: string, o: { width: number; height: nu
       if (a.reduce((s, x, i) => s + Math.abs(x - b[i]), 0) / a.length < 2.5) { why.push(`${at}s: does not move`); continue; }
       await rename(tmp, out);
       return { path: out, durationSec: p.durationSec };
-    } catch (e) { why.push(`${at}s: ${e instanceof Error ? e.message.slice(0, 120) : e}`); }
+    } catch (e: any) { why.push(`${at}s: ${String(e?.stderr || e?.message || e).trim().split("\n").at(-1)!.slice(0, 120)}`); }
     finally { await rm(tmp, { force: true }); }
   }
   throw new Error(`no usable footage in ${url} (${why.join("; ")})`);

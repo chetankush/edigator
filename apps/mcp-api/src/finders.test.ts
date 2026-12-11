@@ -93,6 +93,8 @@ test("video licences: Internet Archive licence URLs read as names; NC and ND nev
     ["http://creativecommons.org/licenses/by-nd/2.0/", "CC BY-ND 2.0", false], ["", "", false], ["https://example.com/all-rights-reserved", "", false],
   ];
   for (const [url, name, ok] of cases) { assert.equal(find.licenceFromUrl(url), name, url); assert.equal(!!name && find.freeLicence(name), ok, url); }
+  assert.ok(find.generated({ title: "OpenAI Sora in action gold rush" }) && find.generated({ title: "Gold", about: "AI-generated videos" }), "generated footage is refused");
+  assert.ok(!find.generated({ title: "Gold panning 1920", about: "Videos of mining" }));
 });
 
 test("video search: Prelinger items need a free licence on their own record; Commons picks a 720p transcode; NASA a medium MP4", async () => {
@@ -118,7 +120,7 @@ test("video search: Prelinger items need a free licence on their own record; Com
   const ia = await find.searchArchive("bank, money!");
   assert.deepEqual(ia.map((x) => [x.title, x.licence, x.url, x.durationSec, x.height]), [["Your Bank", "Public domain", "https://archive.org/download/free1/Your%20Bank.mp4", 600.5, 480]]);
   assert.equal(ia[0].credit, `"Your Bank" (1948) by Jam Handy, Public domain, via Internet Archive (Prelinger Archives)`);
-  assert.match(seen[0], /collection%3Aprelinger.+licenseurl%3A\*.+%28bank\+money%29/);
+  assert.match(seen[0], /collection%3Aprelinger.+licenseurl%3A\*.+%28title%3Abank\+OR\+subject%3Abank\+OR\+description%3Abank%29\+AND\+%28title%3Amoney/);
   assert.ok(!seen.some((u) => u.includes("bad id")), "identifiers are checked before they go in a URL");
   const wm = await find.searchWikimediaVideo("gold panning");
   assert.deepEqual(wm.map((x) => [x.title, x.url, x.width, x.durationSec]), [["Gold panning 1920", "https://upload.wikimedia.org/t/Gold.webm.720p.vp9.webm", 1280, 42.5]]);
