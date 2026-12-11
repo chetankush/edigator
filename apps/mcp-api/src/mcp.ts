@@ -276,6 +276,14 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
     return ok(await find.addFoundImage(projectId, f, by));
   });
 
+  tool("find_videos", "Search free moving footage: Internet Archive Prelinger films (only items whose record carries a public domain or CC BY / BY-SA licence), Wikimedia Commons video (public domain, CC0, CC BY, CC BY-SA) and NASA video (public domain). Each result has its licence, credit line, duration and size. Add one with add_found_video.", {
+    query: z.string().min(2).max(120), sources: z.array(z.enum(["archive", "wikimedia", "nasa"])).optional(), limit: z.number().int().min(1).max(12).default(6),
+  }, async ({ query, sources, limit }) => ok(await find.findVideos(query, { sources, limit })));
+
+  tool("add_found_video", `Cut a silent ${find.CLIP_SEC}-second clip from a find_videos result (checked: it is video, it moves, it isn't blank), shaped to the project, add it as a video asset and its credit to CREDITS.md. Show it with the doc-evidence cartridge (assetId) or add_media_clip.`, {
+    projectId: Id, source: z.enum(["archive", "wikimedia", "nasa"]), url: z.string().url(), title: z.string().max(200), page: z.string().max(400), licence: z.string().max(80), author: z.string().max(300), credit: z.string().max(500),
+  }, async ({ projectId, ...f }) => ok(await find.addFoundVideo(projectId, f, by)));
+
   tool("add_satellite_plates", "Satellite and aerial pictures of a place, widest first, framed for the project (NASA Blue Marble from orbit, USGS aerials up close; USGS covers the United States only, so elsewhere only the wide plates come back). Use the asset ids as doc-satellite plates.", {
     projectId: Id, lat: z.number().min(-85).max(85), lon: z.number().min(-180).max(180), name: z.string().max(40).optional(),
   }, async ({ projectId, ...a }) => { const p = await ops.getProject(projectId); return ok(await find.addSatellitePlates(projectId, { ...a, width: p.config.width, height: p.config.height }, by)); });

@@ -1,12 +1,13 @@
 // REST + server-sent events for the web editor. Same ops as the MCP tools.
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { relative } from "node:path";
-import { ZodError } from "zod";
+import { ZodError, z } from "zod";
 import { ART_STYLES, LIBRARY_ENHANCE, LIBRARY_GENERAL, LIBRARY_SOURCE, artStyle, recommendArtStyles, styleLibrary, videoType } from "@editor/cartridges";
 import * as access from "./access.ts";
 import * as accounts from "./accounts.ts";
 import * as auto from "./autopilot.ts";
 import * as doc from "./documentary.ts";
+import * as find from "./finders.ts";
 import * as oauth from "./oauth.ts";
 import type { Brain } from "./agents.ts";
 import * as ops from "./ops.ts";
@@ -141,6 +142,16 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
   r.get("/projects/:id/shorts", wrap(async (req) => ({ shorts: (await ops.shortsOf(id(req))).map((q) => ({ projectId: q.id, ...q.config.short })) })));
   r.post("/projects/:id/shorts/export", wrap(async (req, res) => access.exportShortsFor(who(res), id(req), Array.isArray(req.body?.projectIds) ? req.body.projectIds.map(String) : undefined)));
   r.post("/projects/:id/voiceover", wrap(async (req) => ops.makeVoiceover(id(req), { script: String(req.body?.script ?? ""), voice: req.body?.voice, speed: req.body?.speed, gapSec: req.body?.gapSec }, by)));
+  // free archive footage: search, then cut a credited clip into a project (same checks as the MCP tools)
+  r.post("/videos/find", wrap(async (req, res) => {
+    if (access.accountsOn()) signedIn(res);
+    const b = z.object({ query: z.string().min(2).max(120), sources: z.array(z.enum(["archive", "wikimedia", "nasa"])).optional(), limit: z.number().int().min(1).max(12).default(6) }).parse(req.body ?? {});
+    return find.findVideos(b.query, b);
+  }));
+  r.post("/projects/:id/videos", wrap(async (req) => {
+    const f = z.object({ source: z.enum(["archive", "wikimedia", "nasa"]), url: z.string().url(), title: z.string().max(200), page: z.string().max(400), licence: z.string().max(80), author: z.string().max(300), credit: z.string().max(500) }).parse(req.body ?? {});
+    return find.addFoundVideo(id(req), f, by);
+  }));
   // a whole documentary from a script, in a new project; follow it at GET /documentary/:runId
   r.get("/documentary/looks", wrap(async () => Object.entries(doc.LOOKS).map(([lookId, l]) => ({ id: lookId, title: l.title, blurb: l.blurb, aspect: l.aspect }))));
   r.post("/documentary", wrap(async (req, res) => {
