@@ -118,8 +118,8 @@ export async function exportFilm(input: ProjectManifest, buildDir: string, out: 
   let done = chunks.length - todo.length;
   report({ stage: "picture", done, total: chunks.length });
 
-  // each chunk renders from an index of only the clips on screen in it: a long film's full index makes every chunk load
-  // every scene, so render time grew with the square of the film's length
+  // each chunk renders from an index of only the clips on screen in it, without sound: with the full index every chunk
+  // compiled every scene of the film (35 s a chunk at 181 shots, against 6 s) and mixed audio it then threw away
   const index = await readFile(join(buildDir, "index.html"), "utf8");
   await pool(todo, o.concurrency ?? 3, async (c) => {
     const file = join(chunkDir, `${c.hash}.mp4`);

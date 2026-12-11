@@ -207,11 +207,13 @@ ${[...videos, ...shots, ...captions, ...audios].join("\n")}
 
 /**
  * index.html cut down to the clips on screen between two seconds of the film (times unchanged), so rendering a short
- * piece of a long film loads a handful of scenes instead of hundreds. Relies on writeProject putting one clip per line.
+ * piece of a long film loads a handful of scenes instead of hundreds. Sound is left out: the export mixes it separately,
+ * and each render would otherwise spend half a minute mixing audio it throws away. Relies on one clip per line.
  */
 export function trimIndex(index: string, fromSec: number, toSec: number): string {
   return index.split("\n").filter((line) => {
     const m = line.match(/^<(?:div|img|video|audio)\b[^>]*?data-start="([\d.]+)" data-duration="([\d.]+)"/) ?? line.match(/^<div id="[^"]+_zoom"[^>]*>.*?data-start="([\d.]+)" data-duration="([\d.]+)"/);
+    if (line.startsWith("<audio")) return false;
     if (!m || line.startsWith('<div id="root"')) return true;
     const a = Number(m[1]), b = a + Number(m[2]);
     return a < toSec + 0.05 && b > fromSec - 0.05;

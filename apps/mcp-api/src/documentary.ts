@@ -680,7 +680,8 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
       const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !/^\d+s?$/.test(w));
       const hits = (f: find.Found) => words.filter((w) => f.title.toLowerCase().includes(w)).length;
       const fits = (f: find.Found) => ((f.width ?? 16) > (f.height ?? 9)) === W > H ? 1 : 0; // a picture the frame's shape crops less
-      const ok = queryCache.get(q)!.filter((f) => !used.has(f.url) && Math.max(f.width ?? 2000, f.height ?? 2000) >= 1000 && !/\.png/i.test(f.url) && hits(f) > 0)
+      // Wikimedia answers a download of an original file (not a /thumb/) with "429, retry in 10 minutes": skip those
+      const ok = queryCache.get(q)!.filter((f) => !used.has(f.url) && !(f.source === "wikimedia" && /upload\.wikimedia\.org\/wikipedia\/commons\/(?!thumb\/)/.test(f.url)) && Math.max(f.width ?? 2000, f.height ?? 2000) >= 1000 && !/\.png/i.test(f.url) && hits(f) > 0)
         .sort((x, y) => hits(y) + fits(y) - hits(x) - fits(x));
       for (const f of ok.slice(skip)) {
         used.add(f.url);
@@ -693,7 +694,10 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
     }
     return null;
   };
-  const picAlso = (i: number) => [namesIn(beats[i]?.sentence ?? "")[1], searchWords(beats[i]?.text ?? "", 3), chapterOf[i] && pictureQuery(chapterOf[i])].filter(Boolean) as string[];
+  // when a beat's own search runs dry: another name it gives, then other searches for the idea of the sentence or the film
+  // (never loose words of the sentence: "afraid world buys" finds fairground stalls and press conferences)
+  const ideas = (t: string, i: number) => { const c = CONCEPTS.find(([re]) => re.test(t))?.[1]; if (!c) return []; const all = [c, ...(MORE[c] ?? [])]; return [...all.slice(i % all.length), ...all.slice(0, i % all.length)]; };
+  const picAlso = (i: number) => [namesIn(beats[i]?.sentence ?? "")[1], ...ideas(beats[i]?.sentence ?? beats[i]?.text ?? "", i), ...ideas(`${chapterOf[i] ?? ""} ${a.title}`, i)].filter(Boolean) as string[];
   let found = 0;
   for (const [i, pl] of plans.entries()) {
     if (pl.scene === "satellite" && pl.place && !(pl.props.plates as string[] | undefined)?.length) {
@@ -786,9 +790,10 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
   let stills = "";
   if (o.selfCheck !== false) {
     const bad = new Set(shotIds.filter((id) => errors.some((e) => e.includes(`#${id}-`))));
+    let toMeasure = shotIds; // the first round looks at every shot, later rounds only at the ones just swapped (a long film has hundreds)
     for (let round = 0; round < 3; round++) {
-      const res = await measure(projectId, shotIds, tall(W, H));
-      stills = res.sheet;
+      const res = await measure(projectId, toMeasure, tall(W, H), round === 0);
+      if (round === 0) stills = res.sheet;
       for (const r of res.shots) if (!r.ok) bad.add(r.shotId);
       if (round === 0) selfCheck.push(...res.shots);
       else for (const r of res.shots) { const x = selfCheck.find((y) => y.shotId === r.shotId)!; if (x.fixed) Object.assign(x, { ok: r.ok, mean: r.mean, std: r.std }); }
@@ -807,6 +812,7 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
         const rec = selfCheck.find((x) => x.shotId === id);
         if (rec) rec.fixed = plans[i].scene === "title" ? "title card" : "new picture";
       }
+      toMeasure = [...bad];
       bad.clear();
     }
   }
@@ -855,11 +861,11 @@ async function insert(projectId: string, shotId: string, pl: PlannedBeat, startF
 }
 
 /** Stills from the middle of every shot in one browser run; a frame is bad if it is near-black or nearly flat. */
-async function measure(projectId: string, shotIds: string[], isTall: boolean) {
+async function measure(projectId: string, shotIds: string[], isTall: boolean, withSheet = true) {
   const p = await load(projectId), fps = p.config.fps;
   const shots = shotIds.map((id) => p.tracks.animation.find((x) => x.id === id)!);
   const frames = shots.flatMap((s) => [0.4, 0.75].map((f) => s.startFrame + Math.round(f * s.durationFrames)));
-  const out = join(projectDir(projectId), "stills", "documentary");
+  const out = join(projectDir(projectId), "stills", withSheet ? "documentary" : "documentary-recheck");
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   const files = await withProject(projectId, () => snapshotFrames(buildDir(projectId), fps, frames, out));
@@ -870,6 +876,7 @@ async function measure(projectId: string, shotIds: string[], isTall: boolean) {
     return { shotId: s.id, ok: !(mean < 12 && std < 10) && std >= 7, mean, std };
   });
   const sheet = join(projectDir(projectId), "stills", "documentary-sheet.jpg");
+  if (!withSheet) return { shots: res, sheet };
   // one still per shot, at most 60 spread over the film, so a long film's sheet stays a readable size
   const firsts = files.filter((_, i) => i % 2 === 0), every = Math.ceil(firsts.length / 60), pick1 = firsts.filter((_, i) => i % every === 0);
   const cols = isTall ? 8 : 5, w = isTall ? 216 : 384, h = isTall ? 384 : 216;
