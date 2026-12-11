@@ -623,11 +623,14 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
   // 1. voice: each sentence (or each beat of your plan) is its own line, so we know exactly when it is spoken
   const words0 = lines.join(" ").split(/\s+/).length;
   step("voice", `${lines.length} lines, ${words0} words (about ${Math.max(1, Math.round(words0 / 150))} min of narration)`);
-  const v = await ops.makeVoiceover(projectId, { script: "", lines, voice: vo, speed: a.speed, gaps, speak: voice.speak }, by);
+  // only captions need real word timings; without them the words are placed by length inside each line's measured span
+  // (transcribing a 10-minute voice costs minutes, and the cuts only need to land between words)
+  const v = await ops.makeVoiceover(projectId, { script: "", lines, voice: vo, speed: a.speed, gaps, speak: voice.speak, transcribe: look.captions }, by);
   const LEAD = sections[0].title ? 0.5 + CARD : 0.5; // an opening chapter card plays before the first word
   await ops.updateClip(projectId, v.assetId, { startFrame: Math.round(LEAD * fps) }, { by, record: false });
   const spans = v.spans ?? spreadEvenly(lines, v.durationSec);
-  const words = ((await load(projectId)).assets[v.assetId]?.transcript ?? []) as Word[];
+  const heard = ((await load(projectId)).assets[v.assetId]?.transcript ?? []) as Word[];
+  const words = heard.length ? heard : lines.flatMap((l, i) => wordsIn(l, spans[i]));
   const units = lines.map((t, i) => ({ text: t, start: spans[i][0], end: spans[i][1] }));
   // beats are cut chapter by chapter, so none runs across a chapter card
   const firstBeat: number[] = [], beatsIn: number[] = [];
@@ -826,6 +829,12 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
 }
 
 const tall = (w: number, h: number) => h > w;
+/** Word times estimated from a line's spoken span, each word's share by its length (with a little for the space). */
+export function wordsIn(line: string, [t0, t1]: [number, number]): Word[] {
+  const ws = line.split(/\s+/).filter(Boolean), total = ws.reduce((n, w) => n + w.length + 1, 0);
+  let at = t0;
+  return ws.map((w) => { const d = ((t1 - t0) * (w.length + 1)) / total, x = { text: w, start: +at.toFixed(3), end: +(at + d * 0.9).toFixed(3) }; at += d; return x; });
+}
 const pick = (b: NonNullable<DocInput["beats"]>[number]) => Object.fromEntries(Object.entries({ imageQuery: b.imageQuery, imageAssetId: b.imageAssetId, place: b.place }).filter(([, v]) => v !== undefined));
 function spreadEvenly(lines: string[], total: number): [number, number][] {
   const chars = lines.reduce((s, l) => s + l.length, 0);
