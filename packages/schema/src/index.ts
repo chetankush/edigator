@@ -53,7 +53,7 @@ export const VideoClip = TimedClip.extend({
   hasAudio: z.boolean().default(true),
   // punch-in: hold = framed tighter for the whole clip, slow = pushes in across it; x,y = focus (0 to 1)
   crop: Crop.optional(),
-  zoom: z.object({ scale: z.number().min(1).max(3), x: z.number().min(0).max(1).default(0.5), y: z.number().min(0).max(1).default(0.4), move: z.enum(["hold", "slow"]).default("hold") }).optional(),
+  zoom: z.object({ scale: z.number().min(1).max(3), x: z.number().min(0).max(1).default(0.5), y: z.number().min(0).max(1).default(0.4), move: z.enum(["hold", "slow", "push"]).default("hold") }).optional(),
 });
 
 export const AudioClip = TimedClip.extend({

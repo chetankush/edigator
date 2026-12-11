@@ -34,7 +34,7 @@ test("web editor flow over REST: upload, rough cut, captions, cartridge, inspect
       "-filter_complex", "[1:a][2:a][3:a]concat=n=3:v=0:a=1,volume=6[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", talk]);
 
     const cat = await api("GET", "/catalog");
-    assert.equal(cat.cartridges.length, 33);
+    assert.equal(cat.cartridges.length, 42);
     assert.ok(cat.stylePacks["vox-paper"]);
 
     const created = await api("POST", "/projects", { projectId: "film", blueprint: "documentary", stylePack: "noir-doc", soundPalette: "subtle", width: 640, height: 360 });

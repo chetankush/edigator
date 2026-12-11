@@ -2,7 +2,8 @@
 // a timeline, split bars, a line chart that draws itself, a tap filling a tub). Calm, near-black, one gold accent.
 // Everything is deterministic: no Math.random, so a render never differs from its preview.
 import { z } from "zod";
-import { type Ctx, esc, r2, scene } from "./util.ts";
+import { type Ctx, esc, r2 } from "./util.ts";
+import { cineKit } from "./cinema.ts";
 
 const display = "var(--font-display, var(--font-body, Inter)), Inter, sans-serif";
 const bg = "var(--color-bg, #06070b)";
@@ -10,24 +11,8 @@ const ink = "var(--color-fg, #efe9da)";
 const gold = "var(--color-accent, #e9b949)";
 const dim = "color-mix(in srgb, var(--color-fg, #efe9da) 55%, transparent)";
 
-function kit(ctx: Ctx) {
-  const s = ctx.shotId, d = r2(ctx.durationSec), u = Math.min(ctx.width, ctx.height) / 1080;
-  const px = (n: number) => `${Math.round(n * u)}px`;
-  const n = (v: number) => Math.round(v * u); // a plain number, for use inside a tween
-  const out = r2(Math.max(d * 0.6, d - 0.35));
-  const t = (f: number) => r2(Math.min(f, d * 0.5)); // an entrance time that always fits the shot
-  const build = (o: { css: string; body: string; script: string[] }) => scene(ctx, {
-    css: `#${s}-all { position: absolute; inset: 0; color: ${ink}; background: ${FINISH}, ${bg}; overflow: hidden; font-family: ${display}; }
-#${s}-all p, #${s}-all h2 { margin: 0; }
-${o.css}`,
-    body: `<div id="${s}-wrap" class="clip" data-start="0" data-duration="${d}" data-layout-allow-overlap data-layout-allow-overflow><div id="${s}-all">${o.body}</div></div>`,
-    script: `${o.script.join("\n")}\ntl.fromTo("#${s}-all", { scale: 1 }, { scale: 1.035, duration: ${d}, ease: "none" }, 0);\ntl.fromTo("#${s}-all", { opacity: 1 }, { opacity: 0, duration: 0.3, ease: "power1.in", immediateRender: false }, ${out});`,
-  });
-  return { s, d, u, px, n, t, build, tall: ctx.height > ctx.width };
-}
-// The film finish: a darker edge and a faint accent glow, as background layers so they can never cover the text.
-// No SVG feTurbulence grain: the renderer paints it as opaque black. A light look sets --doc-vignette to something faint.
-const FINISH = `radial-gradient(ellipse 130% 95% at 50% 46%, transparent 50%, var(--doc-vignette, rgba(0,0,0,0.7)) 100%), radial-gradient(ellipse 58% 46% at 50% 44%, color-mix(in srgb, var(--color-accent, #e9b949) 13%, transparent), transparent 72%)`;
+// Every scene stands on the cinema stage: lit backdrop, haze, dust, and a slow camera with parallax.
+const kit = (ctx: Ctx) => cineKit(ctx, { bg, fade: 0.35 });
 const comma = (v: number) => Math.round(v).toLocaleString("en-US");
 
 // ---- doc-counter ------------------------------------------------------------------------------------
@@ -51,6 +36,8 @@ const docCounter = {
       body: `<p id="${s}-num">${esc(p.prefix)}<b>${comma(p.from).split(",")[0]}</b>${comma(p.from).slice(comma(p.from).indexOf(","))}</p><p id="${s}-lab">${esc(p.label)}</p>${p.rate ? `<p id="${s}-rate">${esc(p.rate)}</p>` : ""}${p.note ? `<p id="${s}-note">${esc(p.note)}</p>` : ""}`,
       script: [
         `const c = { v: ${p.from} }, num = document.getElementById("${s}-num");`,
+        `tl.fromTo("#${s}-num", { opacity: 0 }, { opacity: 1, duration: 0.35 }, 0);`,
+        k.rise(`#${s}-lab`, k.t(0.55)),
         `tl.to(c, { v: ${p.to}, duration: ${roll}, ease: "power1.out", onUpdate: function () { const t = Math.round(c.v).toLocaleString("en-US"), i = t.indexOf(","); num.innerHTML = ${JSON.stringify(esc(p.prefix))} + "<b>" + t.slice(0, i) + "</b>" + t.slice(i); } }, 0.2);`,
         p.rate ? `tl.fromTo("#${s}-rate", { opacity: 0 }, { opacity: 1, duration: 0.6 }, ${k.t(1.8)});` : "",
         p.note ? `tl.fromTo("#${s}-note", { opacity: 0 }, { opacity: 1, duration: 0.6 }, ${k.t(2.4)});` : "",

@@ -23,6 +23,17 @@ const ok = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v 
 const fail = (e: unknown) => ({ content: [{ type: "text" as const, text: `Error: ${e instanceof Error ? e.message : String(e)}` }] as Content[], isError: true });
 const short = (p: { version: number }) => ({ ok: true, version: p.version });
 
+// How every shot is made, so a film reads as filmed and not as a slideshow (the house method for code scenes and cartridges).
+export const CINEMA = `Cinema method, for every shot you build or plan:
+- Write a shot brief first: Shot (name, seconds), Design (what is in frame, all on-screen text in quotes), Animation (each move with its time), Lighting (key direction, rim, haze), Finish (grade, vignette, almost no grain).
+- One idea per shot; reveal elements one after another, never all at once. Widgets ~3 s, cinematic shots 4-6 s, slow reveals ~8 s (in a documentary the voice sets the length).
+- The camera always moves, slowly: a push-in or drift with parallax (planes at different depths moving at different rates). Never a static slide. Ease every move; end on a moment of stillness.
+- A lit backdrop with soft haze and one key light direction, never flat black; a rim on the subject; a gentle vignette; grain very low (no SVG feTurbulence grain: it renders opaque black). Bloom is a thin bright edge plus layered haze, never a flat glow.
+- Callouts: a thin white leader line from a point on the subject to a bold label over a lighter sub-line. Widgets pop in with a slight overshoot and shrink away before the cut. Cards stay square to camera.
+- Text stays readable and fully inside the frame at the first, middle and last frame. One palette and grade for the whole film. Every number on screen is the real one; mastheads, logos and names are original.
+- One frame before the full render: render_shot_stills at the hero moment, compare it with the brief, fix, and only then export.
+- The doc-* cartridges (doc-title, doc-graph, doc-rail, doc-crowd, doc-versus, doc-headline, doc-photo, doc-object, doc-route and the rest) already follow these rules: prefer them for documentary shots.`;
+
 // Sent to every agent on connect: pick the look first, and let the user choose before building.
 const INSTRUCTIONS = `Edigator is a video editor that a person and you edit together. Making a video is a step-by-step conversation; at each step ask one short question and wait for the answer.
 1. Video type: call list_video_types and ask what kind of video they want (offer the types by title). Skip if they already said.
@@ -32,7 +43,8 @@ const INSTRUCTIONS = `Edigator is a video editor that a person and you edit toge
 4. Build: create_project with videoType, artStyle, topic and the approved script (or set_brief on an existing project). Call get_art_style: its "prompts" are the exact prompts that made the style's sample films. Use "styleYourIdea" with [YOUR IDEA HERE] replaced by the user's idea as the brief for the build, and the recipe, palette, captions, texture, motion and sound for the details; never mix looks in one film.
    Use the tools the video type lists (get_project_context shows them): shot-director to plan every shot and camera move; threejs-* skills for 3D styles; manim for exact maths/physics (render MP4, add as media); anidoodle or huashu-art-motion for drawn scenes; still-to-film for images and stills; brag for product launches; faceless-shorts for what-if shorts; OpenScreen recordings for tutorials; openmontage for a full idea-to-video run; everything else as hyperframes code scenes. Check the result with check_project and render_shot_stills before export.
 If the project already has a video type, art style, style prompt or script (get_project_context), keep them unless the user asks to change them.
-Changing the art style is a rebuild, not a recolour: when get_project_context shows "restyle", rebuild every pending shot from scratch in the new style (create_code_scene, same shotId and timing), one shot at a time, checking each with render_shot_stills, until nothing is pending.`;
+Changing the art style is a rebuild, not a recolour: when get_project_context shows "restyle", rebuild every pending shot from scratch in the new style (create_code_scene, same shotId and timing), one shot at a time, checking each with render_shot_stills, until nothing is pending.
+${CINEMA}`;
 
 /** who: the signed-in user (accounts on: only their projects, plan limits on export) or null (the local owner). */
 export function buildMcpServer({ by = "agent", who = null as access.Who } = {}): McpServer {
@@ -122,12 +134,12 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
   tool("remove_clip", "Remove a clip from any track.", { projectId: Id, clipId: Id, expectedVersion: Version },
     async ({ projectId, clipId, expectedVersion }) => ok(short(await ops.removeClip(projectId, clipId, { expectedVersion, by }))));
 
-  tool("insert_cartridge_shot", "Place (or replace, by shotId) a ready-made shot: title-card, lower-third, smart-screen, vox-highlight, vox-chart, vox-timeline, stickman-2d, stickman-3d, and the YouTube graphics yt-list, yt-quote, yt-number, yt-compare, yt-chapter, yt-label, yt-date, yt-map, yt-media. To turn a graphic into another kind, insert the new one with the same shotId and times. Props are validated; see list_cartridges.", {
+  tool("insert_cartridge_shot", "Place (or replace, by shotId) a ready-made shot: title-card, lower-third, smart-screen, vox-highlight, vox-chart, vox-timeline, stickman-2d, stickman-3d, the YouTube graphics yt-list, yt-quote, yt-number, yt-compare, yt-chapter, yt-label, yt-date, yt-map, yt-media, and the cinematic documentary shots doc-title, doc-graph, doc-rail, doc-crowd, doc-versus, doc-headline, doc-photo, doc-object, doc-route, doc-counter, doc-bars, doc-news, doc-record, doc-evidence, doc-satellite. To turn a graphic into another kind, insert the new one with the same shotId and times. Props are validated; see list_cartridges.", {
     projectId: Id, shotId: Id, cartridgeId: z.string(), startFrame: Frame, durationFrames: Frames,
     props: z.record(z.string(), z.unknown()).default({}), sfxHooks: z.array(Hook).optional(), expectedVersion: Version,
   }, async ({ projectId, expectedVersion, ...a }) => ok(short(await ops.insertCartridge(projectId, a, { expectedVersion, by }))));
 
-  tool("create_code_scene", "Create or replace (by shotId) a bespoke code scene, then run the HyperFrames check. Fix every error it reports, then call render_shot_stills and look.\n\n" + ops.SCENE_RULES, {
+  tool("create_code_scene", "Create or replace (by shotId) a bespoke code scene, then run the HyperFrames check. Fix every error it reports, then call render_shot_stills and look.\n\n" + ops.SCENE_RULES + "\n\n" + CINEMA, {
     projectId: Id, shotId: Id, startFrame: Frame, durationFrames: Frames,
     htmlSource: z.string().min(1).describe("the full scene file: <template>…</template>"), expectedVersion: Version,
   }, async ({ projectId, expectedVersion, ...a }) => ok(await ops.upsertCodeScene(projectId, a, { expectedVersion, by })));
@@ -238,7 +250,7 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
       return ok({ ...r.report, steps: r.steps });
     });
 
-  tool("make_documentary", `Make a whole faceless documentary from a script in one go, in a new project: a local voice, a new shot every 2.5 to 4 seconds, a scene picked for each beat (number: counter or news board; share: split bar; years: timeline; a named place: satellite dive; a sourced figure: record page; otherwise an archive photo), free public-domain/CC pictures and satellite plates, a CC music bed under the voice, CREDITS.md, the HyperFrames check and a still of every shot measured for black or empty frames (bad shots are swapped). Takes a few minutes. Pass beats to direct it yourself: each beat is spoken in order and can name a scene, a cartridge with props, a picture search, a picture asset or a place (lat/lon). Looks: ${Object.entries(doc.LOOKS).map(([k, l]) => `${k} (${l.title})`).join(", ")}. Look at the returned contact sheet, then fix shots with update_clip or insert_cartridge_shot.`, {
+  tool("make_documentary", `Make a whole faceless documentary from a script in one go, in a new project: a local voice, a new shot every 2.5 to 4 seconds, a cinematic scene picked for each beat, every one on a lit stage with a slow parallax camera (an amount: counter or news board; values over years: line graph; dates: timeline rail; a share of people: crowd of figures; other shares: split bar; A vs B: versus board; two places on a journey: route on a map; one place: satellite dive; a sourced figure: record page; "announced"/"headline": newspaper front page; otherwise an archive photo given depth; spelled-out numbers count), free public-domain/CC pictures and satellite plates, a CC music bed under the voice, CREDITS.md, the HyperFrames check and a still of every shot measured for black or empty frames (bad shots are swapped). Takes a few minutes. Pass beats to direct it yourself: each beat is spoken in order and can name a scene, a cartridge with props, a picture search, a picture asset or a place (lat/lon). Looks: ${Object.entries(doc.LOOKS).map(([k, l]) => `${k} (${l.title})`).join(", ")}. Look at the returned contact sheet (stills at each shot's hero moment) before exporting, then fix shots with update_clip or insert_cartridge_shot. Beats may name the scenes graph, rail, crowd, versus, route, headline, photo or object with their cartridge props.`, {
     ...doc.DocShape.shape, export: z.boolean().default(false).describe("also render the MP4 (about 5 minutes per 40 seconds of film)"),
   }, async ({ export: exp, ...input }) => {
     const a = doc.DocArgs.parse(input);

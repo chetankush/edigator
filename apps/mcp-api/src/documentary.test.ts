@@ -54,7 +54,8 @@ test("scene picking: numbers, shares, years, places, sourced figures and picture
   assert.equal(s.scene, "bars"); assert.equal((s.props.parts as any)[0].pct, 20);
   assert.equal((pick("Payment history counts for 35 percent of your score.").props.parts as any)[0].label, "Payment history");
   const t = pick("Debt peaked in 1946, then fell until 1974.");
-  assert.equal(t.scene, "timeline"); assert.equal(t.props.end, "1946"); assert.deepEqual(t.props.marks, [{ ago: 52, label: "1974" }]);
+  assert.equal(t.scene, "rail"); assert.deepEqual(t.props.items, [{ year: "1946", title: "Debt peaked", sub: "" }, { year: "1974", title: "Then fell", sub: "" }]);
+  assert.deepEqual([t.props.from, t.props.focus], [0, 1], "the camera travels from the first year to the second");
   const p = pick("The count is kept at the Treasury Building.");
   assert.equal(p.scene, "satellite"); assert.equal(p.place!.lat, 38.8985);
   const r = pick("Scores run from 300 to 850, according to FICO.");
@@ -62,9 +63,66 @@ test("scene picking: numbers, shares, years, places, sourced figures and picture
   const rec = pick("According to the Federal Reserve, 46 percent of adults carried a balance in 2023 and 12 percent missed a payment.");
   assert.equal(rec.scene, "record"); assert.equal(rec.props.title, "Federal Reserve"); assert.ok((rec.props.rows as any[]).length >= 2);
   const e = pick("Most lenders look at it before they say yes.");
-  assert.equal(e.scene, "evidence"); assert.equal(e.imageQuery, "bank lobby customers"); assert.equal(e.props.heading, "Most lenders look at it before they say yes");
-  assert.equal(pick("It is $500.", "counter").scene, "evidence", "never two counters in a row");
+  assert.equal(e.scene, "photo"); assert.equal(e.imageQuery, "bank lobby customers"); assert.equal(e.props.caption, "Most lenders look at it before they say yes");
+  assert.equal(pick("It is $500.", "counter").scene, "photo", "never two counters in a row");
   assert.equal(doc.headline("Numbers this big stop meaning anything, so in the next eight minutes we will take this one apart.").length <= 49, true);
+});
+
+test("spelled-out numbers read as digits", () => {
+  assert.equal(doc.spelled("a number between three hundred and eight fifty"), "a number between 300 and 850");
+  assert.equal(doc.spelled("One in five Americans, at three cents a day."), "1 in 5 Americans, at $0.03 a day.");
+  assert.equal(doc.spelled("twenty-five percent and two million dollars"), "25 percent and $2000000");
+  assert.equal(doc.spelled("one number first, then seven thirty-nine"), "one number first, then 739");
+  assert.equal(doc.spelled("$1 trillion in 1981"), "$1 trillion in 1981", "digits and scale words are left alone");
+});
+
+test("the cinematic scenes: graph, rail, crowd, versus, route, headline and photo", () => {
+  const pick = (t: string, x: object = {}) => doc.pickScene(t, { look: gold, topic: "Credit", year: 2026, ...x });
+  const g = pick("Debt was $1 trillion in 1981 and $40 trillion in 2026.");
+  assert.equal(g.scene, "graph"); assert.deepEqual(g.props.points, [[1981, 1], [2026, 40]]); assert.equal(g.props.suffix, "T"); assert.equal((g.props.callouts as any)[0].label, "$40 trillion");
+  const dates = doc.datesIn(["Bill Fair and Earl Isaac built their first credit scoring system in 1958.", "The general-purpose FICO Score arrived in 1989."]);
+  assert.deepEqual(dates.map((x) => x.year), [1958, 1989]);
+  const r = pick("The general-purpose FICO Score arrived in 1989.", { dates });
+  assert.equal(r.scene, "rail"); assert.equal(r.props.focus, 1); assert.equal((r.props.items as any)[1].title, "The general-purpose FICO Score arrived");
+  const c = pick("One in five Americans has an error on a credit report.");
+  assert.equal(c.scene, "crowd"); assert.deepEqual([c.props.count, c.props.total, c.props.big], [1, 5, "1 in 5"]); assert.equal(c.props.label, "Americans has an error on a credit report");
+  const c2 = pick("About 46 percent of adults carried a balance.");
+  assert.deepEqual([c2.scene, c2.props.count, c2.props.total, c2.props.big], ["crowd", 46, 100, "46%"]);
+  assert.equal(pick("About one dollar in five, the government owes to itself.").scene, "bars", "a share of dollars is not a crowd");
+  const v = pick("A good score pays 6.5% while a fair score pays 8.1%.");
+  assert.equal(v.scene, "versus"); assert.deepEqual([(v.props.rows as any)[0].a, (v.props.rows as any)[0].b, (v.props.rows as any)[0].suffix], [6.5, 8.1, "%"]);
+  const rt = pick("The file travels from Minneapolis to Atlanta.");
+  assert.equal(rt.scene, "route"); assert.deepEqual(rt.places!.map((x) => x.name), ["Minneapolis", "Atlanta"]);
+  const f = doc.routeFrame(rt.places!, 1920, 1080);
+  for (const st of f.stops) assert.ok(st.x > 0.1 && st.x < 0.9 && st.y > 0.1 && st.y < 0.9, JSON.stringify(st));
+  assert.ok(f.stops[0].y < f.stops[1].y, "north is up");
+  const h = pick("Newspapers announced the new score in 1989.");
+  assert.equal(h.scene, "headline"); assert.deepEqual([h.props.date, h.props.circle], ["1989", "1989"]);
+  assert.equal(pick("Most lenders look at it before they say yes.", { index: 0 }).scene, "photo", "archive pictures are given depth");
+  assert.equal(pick("Most credit scores run from three hundred to eight fifty.").props.a && (pick("Most credit scores run from three hundred to eight fifty.").props.a as any).value, 300);
+});
+
+test("new cartridges validate their props and render both shapes", async () => {
+  const { CARTRIDGES, renderCartridge, crowdLit } = await import("@editor/cartridges");
+  const ctx = (w: number, h: number) => ({ shotId: "s", width: w, height: h, durationSec: 4, fps: 30, assetSrc: (a: string) => `assets/${a}.jpg` });
+  for (const id of ["doc-title", "doc-graph", "doc-rail", "doc-crowd", "doc-versus", "doc-headline", "doc-photo", "doc-object", "doc-route"]) {
+    assert.ok(CARTRIDGES[id], id);
+    for (const [w, h] of [[1920, 1080], [1080, 1920]]) {
+      const html = renderCartridge(id, id === "doc-title" ? { title: "T" } : {}, ctx(w, h)).html;
+      assert.match(html, /window\.__timelines\["s"\]/); assert.ok(!/Math\.random|Date\.now/.test(html), `${id} is deterministic`);
+      assert.match(html, /id="s-bk"[\s\S]*id="s-mid"[\s\S]*id="s-fr"/, `${id} stands on the cinema stage`);
+    }
+  }
+  assert.throws(() => renderCartridge("doc-crowd", { count: 5, total: 5 }, ctx(1920, 1080)), /less than total/);
+  assert.throws(() => renderCartridge("doc-versus", { rows: [] }, ctx(1920, 1080)), /doc-versus/);
+  assert.throws(() => renderCartridge("doc-graph", { points: [[1, 2]] }, ctx(1920, 1080)), /doc-graph/);
+  assert.throws(() => renderCartridge("doc-route", { stops: [{ x: 2, y: 0, label: "a" }, { x: 0, y: 0, label: "b" }] }, ctx(1920, 1080)), /doc-route/);
+  assert.throws(() => renderCartridge("doc-headline", { masthead: "" }, ctx(1920, 1080)), /doc-headline/);
+  for (const [n, t] of [[1, 5], [46, 100], [99, 100], [3, 7]]) {
+    const lit = crowdLit(n, t, "x");
+    assert.equal(new Set(lit).size, n); assert.ok(lit.every((i) => i >= 0 && i < t));
+  }
+  assert.ok(!renderCartridge("doc-headline", { headline: "<b>x</b>" }, ctx(1920, 1080)).html.includes("<b>x"), "text is escaped");
 });
 
 test("the evidence ring stays on the photo and off the text, wide and tall", () => {
@@ -121,8 +179,9 @@ test("make_documentary builds a checked, credited film from a 3-sentence script 
   // the longer sentences are split, so the bars and the picture beats come in more than one shot
   const ids = r.beats.map((b) => b.cartridgeId);
   assert.deepEqual(ids.slice(0, 2), ["doc-counter", "doc-bars"]);
-  assert.ok(ids.slice(2, -1).length >= 1 && ids.slice(2, -1).every((c) => c === "doc-evidence"), ids.join());
-  assert.equal(ids.at(-1), "title-card");
+  assert.ok(ids.slice(2, -1).length >= 1 && ids.slice(2, -1).every((c) => c === "doc-evidence" || c === "doc-photo"), ids.join());
+  assert.ok(ids.includes("doc-photo"), "archive photos are given depth");
+  assert.equal(ids.at(-1), "doc-title");
   assert.match(r.beats[0].why, /dollar amount/);
   assert.equal(r.beats[0].startSec, 0);
   for (const [i, b] of r.beats.entries()) {
@@ -130,7 +189,7 @@ test("make_documentary builds a checked, credited film from a 3-sentence script 
     if (i < r.beats.length - 1) assert.ok(b.endSec - b.startSec >= 1.6 && b.endSec - b.startSec <= 4.8, `beat ${i}: ${b.endSec - b.startSec}s`);
   }
   const p = await ops.getProject("credit-test");
-  const ev = p.tracks.animation.find((c) => c.cartridgeId === "doc-evidence")!;
+  const ev = p.tracks.animation.find((c) => c.cartridgeId === "doc-evidence" || c.cartridgeId === "doc-photo")!;
   assert.match(String(ev.props!.assetId), /^img-bank-lobby-/, "the free picture whose title matches the search");
   assert.equal(ev.props!.tag, "PHOTO · WIKIMEDIA COMMONS");
   assert.ok(!asked.includes("https://upload.wikimedia.org/a/2.jpg"), "the NC picture is never downloaded");
@@ -156,7 +215,7 @@ test("an agent's own beat plan is followed, with the heuristic filling the gaps"
   ] });
   await ops.createProject(doc.docProjectArgs("plan-test", a));
   const r = await doc.makeDocumentary("plan-test", a, { selfCheck: false });
-  assert.deepEqual(r.beats.map((b) => b.cartridgeId), ["doc-satellite", "title-card", "doc-counter"]);
+  assert.deepEqual(r.beats.map((b) => b.cartridgeId), ["doc-satellite", "doc-title", "doc-counter"]);
   const p = await ops.getProject("plan-test");
   assert.ok((p.tracks.animation[0].props!.plates as string[]).length >= 2, "plates fetched for the plan's place");
   assert.equal(p.tracks.animation.find((c) => c.cartridgeId === "doc-counter")!.props!.label, "TROY OUNCES");

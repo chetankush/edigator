@@ -15,28 +15,67 @@ const run = promisify(execFile);
 
 // ---- looks ----------------------------------------------------------------------------------------------
 
-export type Scene = "counter" | "news" | "bars" | "timeline" | "satellite" | "record" | "evidence" | "title";
-const CARTRIDGE: Record<Scene, string> = {
-  counter: "doc-counter", news: "doc-news", bars: "doc-bars", timeline: "doc-timeline", satellite: "doc-satellite", record: "doc-record", evidence: "doc-evidence", title: "title-card",
+export type Scene = "counter" | "news" | "bars" | "timeline" | "satellite" | "record" | "evidence" | "title"
+  | "graph" | "rail" | "crowd" | "versus" | "route" | "headline" | "photo" | "object";
+export const CARTRIDGE: Record<Scene, string> = {
+  counter: "doc-counter", news: "doc-news", bars: "doc-bars", timeline: "doc-timeline", satellite: "doc-satellite", record: "doc-record", evidence: "doc-evidence", title: "doc-title",
+  graph: "doc-graph", rail: "doc-rail", crowd: "doc-crowd", versus: "doc-versus", route: "doc-route", headline: "doc-headline", photo: "doc-photo", object: "doc-object",
 };
+/** Scenes that show a found picture. */
+const PICTURE = new Set<Scene>(["evidence", "photo", "object"]);
 
 export interface Look {
   title: string; blurb: string; aspect: "16:9" | "9:16"; mood: find.Mood; tokens: Record<string, string>;
-  /** how archive photos are shown, in turn */ photos: ("panel" | "full" | "cutout")[];
+  /** how archive photos are shown, in turn (parallax: the photo given depth) */ photos: ("panel" | "full" | "cutout" | "parallax")[];
   /** a number with a before and after: the news board, or a counter */ change: "news" | "counter";
   ring: boolean; captions: boolean;
 }
 const DARK = { "color-bg": "#06070b", "color-surface": "#15161b", "color-fg": "#efe9da", "color-accent": "#e9b949", "font-body": "Inter", "font-display": "Inter" };
 export const LOOKS: Record<string, Look> = {
-  "documentary-gold": { title: "Documentary – dark gold", blurb: "Near-black, one gold accent, archive photos and rolling numbers. Calm and serious.", aspect: "16:9", mood: "dark", tokens: DARK, photos: ["full", "panel"], change: "news", ring: true, captions: false },
-  "news-package": { title: "News package", blurb: "Broadcast boards: before and after cards, a yellow strap, one fact per screen.", aspect: "16:9", mood: "news", tokens: { ...DARK, "color-bg": "#121417", "color-accent": "#f2cf1d" }, photos: ["panel", "full"], change: "news", ring: false, captions: false },
-  "satellite-briefing": { title: "Satellite briefing", blurb: "Dives from orbit to the street through real satellite and aerial imagery, amber readings.", aspect: "16:9", mood: "tense", tokens: { ...DARK, "color-bg": "#05070a", "color-accent": "#ffbe55" }, photos: ["full"], change: "counter", ring: false, captions: false },
-  "archive-investigation": { title: "Archive investigation", blurb: "Greyscale evidence photos with a red ring, typeset records, timestamps.", aspect: "16:9", mood: "tense", tokens: { ...DARK, "color-bg": "#0b0c0e", "color-accent": "#ff4a2e" }, photos: ["panel", "full"], change: "counter", ring: true, captions: false },
-  "vox-explainer": { title: "Vox-style explainer", blurb: "Light paper, bold colour, cut-out photos and big clear numbers.", aspect: "16:9", mood: "light", tokens: { "color-bg": "#efe8da", "color-surface": "#ffffff", "color-fg": "#1d1b18", "color-accent": "#e8412c", "font-body": "Inter", "font-display": "Inter", "doc-vignette": "rgba(60,40,10,0.12)" }, photos: ["cutout"], change: "counter", ring: false, captions: false },
-  "shorts-vertical": { title: "Shorts – documentary vertical", blurb: "9:16 for Shorts, Reels and TikTok: the dark gold look with word-by-word captions.", aspect: "9:16", mood: "dark", tokens: DARK, photos: ["full", "panel"], change: "news", ring: true, captions: true },
+  "documentary-gold": { title: "Documentary – dark gold", blurb: "Near-black, one gold accent, archive photos and rolling numbers. Calm and serious.", aspect: "16:9", mood: "dark", tokens: DARK, photos: ["parallax", "full", "parallax", "panel"], change: "news", ring: true, captions: false },
+  "news-package": { title: "News package", blurb: "Broadcast boards: before and after cards, a yellow strap, one fact per screen.", aspect: "16:9", mood: "news", tokens: { ...DARK, "color-bg": "#121417", "color-accent": "#f2cf1d" }, photos: ["panel", "parallax", "full"], change: "news", ring: false, captions: false },
+  "satellite-briefing": { title: "Satellite briefing", blurb: "Dives from orbit to the street through real satellite and aerial imagery, amber readings.", aspect: "16:9", mood: "tense", tokens: { ...DARK, "color-bg": "#05070a", "color-accent": "#ffbe55" }, photos: ["parallax", "full"], change: "counter", ring: false, captions: false },
+  "archive-investigation": { title: "Archive investigation", blurb: "Greyscale evidence photos with a red ring, typeset records, timestamps.", aspect: "16:9", mood: "tense", tokens: { ...DARK, "color-bg": "#0b0c0e", "color-accent": "#ff4a2e" }, photos: ["panel", "parallax", "full"], change: "counter", ring: true, captions: false },
+  "vox-explainer": { title: "Vox-style explainer", blurb: "Light paper, bold colour, cut-out photos and big clear numbers.", aspect: "16:9", mood: "light", tokens: { "color-bg": "#efe8da", "color-surface": "#ffffff", "color-fg": "#1d1b18", "color-accent": "#e8412c", "font-body": "Inter", "font-display": "Inter", "doc-vignette": "rgba(60,40,10,0.12)", "doc-dust": "rgba(90,60,20,0.25)", "doc-haze": "rgba(255,255,255,0.18)", "doc-key": "rgba(255,255,255,0.25)" }, photos: ["cutout"], change: "counter", ring: false, captions: false },
+  "shorts-vertical": { title: "Shorts – documentary vertical", blurb: "9:16 for Shorts, Reels and TikTok: the dark gold look with word-by-word captions.", aspect: "9:16", mood: "dark", tokens: DARK, photos: ["parallax", "full", "parallax", "panel"], change: "news", ring: true, captions: true },
 };
 
 // ---- reading the narration ------------------------------------------------------------------------------
+
+const WORD_NUM: Record<string, number> = Object.fromEntries([
+  ..."zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ").map((w, i) => [w, i]),
+  ..."twenty thirty forty fifty sixty seventy eighty ninety".split(" ").map((w, i) => [w, (i + 2) * 10]),
+]);
+const WORD_BIG: Record<string, number> = { hundred: 100, thousand: 1e3, million: 1e6, billion: 1e9, trillion: 1e12 };
+/**
+ * Spelled-out numbers as digits, so the rules below read narration written for the ear: "three hundred to eight fifty"
+ * gives "300 to 850", "one in five" gives "1 in 5", "three cents" gives "$0.03", "twelve dollars" gives "$12".
+ * A lone "one" stays a word ("one number") unless a count follows it ("one in", "one percent").
+ */
+export function spelled(text: string): string {
+  const toks = text.split(/(\s+|-)/);
+  const out: string[] = [];
+  for (let i = 0; i < toks.length;) {
+    const w = toks[i].toLowerCase().replace(/[.,;:!?]$/, "");
+    if (!(w in WORD_NUM)) { out.push(toks[i]); i++; continue; }
+    let total = 0, cur = 0, j = i, last = i, words = 0;
+    while (j < toks.length) {
+      const x = toks[j].toLowerCase().replace(/[.,;:!?]$/, "");
+      if (/^(\s+|-)$/.test(toks[j])) { j++; continue; } // "and" ends a number: "between three hundred and eight fifty"
+      if (x in WORD_NUM) { const v = WORD_NUM[x]; cur = cur > 0 && cur < 10 && v >= 10 && words === 1 ? cur * 100 + v : cur + v; }
+      else if (x === "hundred") cur = (cur || 1) * 100;
+      else if (x in WORD_BIG) { total += (cur || 1) * WORD_BIG[x]; cur = 0; }
+      else break;
+      words++; last = j; j++;
+      if (/[.,;:!?]$/.test(toks[last])) break;
+    }
+    const next = toks.slice(last + 1).join("").trim().toLowerCase();
+    if (words === 1 && w === "one" && !/^(in|out|percent|cents?|dollars?)\b/.test(next)) { out.push(toks[i]); i++; continue; }
+    out.push(String(total + cur) + (toks[last].match(/[.,;:!?]$/)?.[0] ?? ""));
+    i = last + 1;
+  }
+  return out.join("").replace(/(?<![$\d.])(\d+) cents?\b(?!\s+(?:in|out of)\s)/gi, (_, n) => `$${(Number(n) / 100).toFixed(2)}`).replace(/(?<![$\d.,])(\d[\d,]*(?:\.\d+)?) dollars?\b(?!\s+(?:in|out of)\s)/gi, "$$$1");
+}
 
 const SCALE: Record<string, number> = { thousand: 1e3, k: 1e3, million: 1e6, m: 1e6, billion: 1e9, b: 1e9, bn: 1e9, trillion: 1e12, t: 1e12 };
 export interface Money { value: number; text: string }
@@ -133,11 +172,15 @@ export function headline(text: string, max = 48): string {
 }
 /** What a share is of: the words before it, without the verb ("Payment history counts for 35%" gives "Payment history"). */
 export function shareLabel(text: string, fallback = "This share"): string {
+  text = text.replace(/^according to [^,]*,\s*/i, "");
   const at = text.search(/\d+(?:\.\d+)?\s?(?:%|percent)|\b(?:one|two|three|\d+) (?:[a-z]+ )?(?:in|out of) /i);
   const words = text.slice(0, Math.max(0, at)).replace(SAYS, "").replace(/[^\w' -]/g, " ").trim().split(/\s+/).filter(Boolean);
   while (words.length && /^(about|around|nearly|almost|roughly|over|under|just|only|counts?|makes?|accounts?|is|are|was|were|for|of|up|holds?|owns?|takes?|gets?|pays?|goes|went|comes?|to|the|a|an|and|but|so)$/i.test(words.at(-1)!)) words.pop();
   const s = words.slice(-6).join(" ");
-  return s.split(" ").length >= 2 ? s.replace(/^./, (c) => c.toUpperCase()) : fallback;
+  if (s.split(" ").length >= 2) return s.replace(/^./, (c) => c.toUpperCase());
+  // the share comes first ("90% of top lenders use it"): what follows it says what it is a share of
+  const after = text.slice(Math.max(0, at)).replace(/^\S+\s?(?:%|percent)?\s*(?:of\s+)?/i, "").replace(/[.!?]+$/, "").trim();
+  return /^\d+(?:\.\d+)?\s?(?:%|percent)/i.test(text.slice(Math.max(0, at))) && after.split(/\s+/).length >= 2 ? headline(after, 40).replace(/^./, (c) => c.toUpperCase()) : fallback;
 }
 
 /** A short caption for a figure: the beat without its amounts and filler openings ("This is", "It was"). */
@@ -212,33 +255,105 @@ export function splitBeats(units: Unit[], words: Word[] = [], o: { min?: number;
 
 export interface PlannedBeat {
   scene: Scene; cartridgeId?: string; props: Record<string, unknown>;
-  imageQuery?: string; imageAssetId?: string; place?: { name: string; lat: number; lon: number };
+  imageQuery?: string; imageAssetId?: string; place?: { name: string; lat: number; lon: number }; places?: { name: string; lat: number; lon: number }[];
   why: string;
 }
 
 /** An archive picture with the beat's headline: layouts and sides take turns so consecutive pictures differ. */
-export function photoPlan(text: string, look: Look, index: number, topic?: string, why = "an archive picture"): PlannedBeat {
+export function photoPlan(text: string, look: Look, index: number, topic?: string, why = "an archive picture", bare = false): PlannedBeat {
   const layout = look.photos[index % look.photos.length], years = yearsIn(text), src = sourceIn(text);
+  const stamp = years[0] ? String(years[0]) : src ? cut(src.toUpperCase(), 40) : "";
+  if (layout === "parallax") return { scene: "photo", why, imageQuery: pictureQuery(text, topic), props: {
+    caption: bare ? "" : headline(text, 48), sub: bare ? "" : stamp, focusX: 0.5, focusY: 0.42 } };
   return { scene: "evidence", why, imageQuery: pictureQuery(text, topic), props: {
-    heading: headline(text, layout === "panel" ? 40 : 48), stamp: years[0] ? String(years[0]) : src ? cut(src.toUpperCase(), 40) : "", sub: "",
-    layout, side: index % 4 < 2 ? "right" : "left", mark: look.ring && !!(years[0] || src), markX: 0.5, markY: 0.5, markR: 0.13, pan: index % 2 ? -0.4 : 0.4 } };
+    heading: bare ? "" : headline(text, layout === "panel" ? 40 : 48), stamp: bare ? "" : stamp, sub: "",
+    layout: bare ? "full" : layout, side: index % 4 < 2 ? "right" : "left", mark: !bare && look.ring && !!(years[0] || src), markX: 0.5, markY: 0.5, markR: 0.13, pan: index % 2 ? -0.4 : 0.4 } };
 }
 
 /** A dive from orbit onto a place, with the beat's figure (or the place's name) as the reading. */
 export function satellitePlan(text: string, place: { name: string; lat: number; lon: number }): PlannedBeat {
-  const m = moneyIn(text), src = sourceIn(text);
+  const m = moneyIn(spelled(text)), src = sourceIn(text);
   return { scene: "satellite", why: `names a place (${place.name})`, place, props: {
     place: cut(place.name.toUpperCase(), 40), coords: `${Math.abs(place.lat).toFixed(4)}° ${place.lat >= 0 ? "N" : "S"}   ${Math.abs(place.lon).toFixed(4)}° ${place.lon >= 0 ? "E" : "W"}`,
     label: cut((src ?? headline(text, 40)).toUpperCase(), 40), reading: cut(m[0] ? money(m[0].value) : place.name, 24), note: cut(src ? `Source: ${src}` : "", 60) } };
 }
 
+/** Every known place a sentence names, in the order it names them. */
+export function placesIn(text: string) {
+  const t = text.toLowerCase(), seen = new Set<string>();
+  return Object.keys(PLACES).sort((a, b) => b.length - a.length).map((k) => ({ k, at: t.search(new RegExp(`\\b${k}\\b`)) })).filter((x) => x.at >= 0)
+    .sort((a, b) => a.at - b.at).map((x) => PLACES[x.k]).filter((p) => !seen.has(p.name) && !!seen.add(p.name));
+}
+
+/**
+ * The map that frames a route: a lon/lat box around every stop with a margin, shaped like the frame (equirectangular,
+ * so latitude is scaled by cos(lat)), and each stop as x, y shares of that map.
+ */
+export function routeFrame(stops: { lat: number; lon: number }[], W: number, H: number) {
+  const lons = stops.map((s) => s.lon), lats = stops.map((s) => s.lat);
+  const cLon = (Math.min(...lons) + Math.max(...lons)) / 2, cLat = (Math.min(...lats) + Math.max(...lats)) / 2, k = Math.cos((cLat * Math.PI) / 180);
+  const spanLon = Math.max(8, (Math.max(...lons) - Math.min(...lons)) * 1.6, ((Math.max(...lats) - Math.min(...lats)) * 1.6 * W) / H / k);
+  const spanLat = Math.min(170, (spanLon * H * k) / W);
+  const box = { west: cLon - spanLon / 2, east: cLon + spanLon / 2, south: Math.max(-85, cLat - spanLat / 2), north: Math.min(85, cLat + spanLat / 2) };
+  return { ...box, stops: stops.map((s) => ({ x: Math.round(((s.lon - box.west) / (box.east - box.west)) * 1000) / 1000, y: Math.round(((box.north - s.lat) / (box.north - box.south)) * 1000) / 1000 })) };
+}
+
+const PEOPLE = /\b(people|persons?|adults?|americans?|households?|families|consumers?|borrowers?|workers?|students?|users?|customers?|voters?|men|women|children|kids|teens?|parents?|homeowners?|renters?|employees?|applicants?|cardholders?|of us|retirees?|seniors?|residents?|citizens?|graduates?)\b/i;
+const ROUTE = /\b(from|between|across|route|drove|flew|shipped|moved|travel\w*|journey|path|road)\b/i;
+const NEWS = /\b(headlines?|announced|announcement|front page|made the news|newspapers?|reported that|press release)\b/i;
+/** The clause of a sentence that carries a year, without the year: "built their first system in 1958" gives "Built their first system". */
+export function dateLabel(text: string, year: number): string {
+  const parts = text.split(/[,;:]\s*|\s(?:and then|then|but)\s/i);
+  const c = parts.find((x) => x.includes(String(year))) ?? text;
+  const t = c.replace(new RegExp(`\\s*\\b(?:in|by|since|until|from|of|around|circa|back in)?\\s*${year}s?\\b`, "i"), "").replace(/[.!?]+$/, "").trim();
+  return t.split(/\s+/).length >= 2 ? headline(t, 60).replace(/^./, (x) => x.toUpperCase()) : String(year);
+}
+/** Every dated moment in a script, oldest first: the cards of the timeline rail. */
+export function datesIn(lines: string[]) {
+  const out = new Map<number, string>();
+  for (const l of lines) for (const y of yearsIn(l)) if (!out.has(y)) out.set(y, dateLabel(l, y));
+  return [...out].sort((a, b) => a[0] - b[0]).map(([year, label]) => ({ year, label }));
+}
+/** The first value in a piece of text: money, a share or a plain number, with how to show it. */
+function valueIn(t: string): { v: number; prefix: string; suffix: string; decimals: number } | null {
+  const m = moneyIn(t)[0], p = t.match(/(\d+(?:\.\d+)?)\s?(?:%|percent\b)/i), n = numbersIn(t)[0];
+  if (m) { const c = cardValue(m.value); return { v: c.value, prefix: "$", suffix: c.unit, decimals: c.unit ? 2 : Number.isInteger(c.value) ? 0 : 2 }; }
+  if (p) return { v: Number(p[1]), prefix: "", suffix: "%", decimals: p[1].includes(".") ? 1 : 0 };
+  if (n !== undefined) return { v: n, prefix: "", suffix: "", decimals: Number.isInteger(n) ? 0 : 1 };
+  return null;
+}
+
 /** Pick a scene for a beat from what it says, and fill the scene's text from the beat. */
-export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?: string; year?: number; channel?: string; index?: number } = { look: LOOKS["documentary-gold"] }): PlannedBeat {
-  const look = ctx.look, m = moneyIn(text), share = shareIn(text), years = yearsIn(text), src = sourceIn(text), nums = numbersIn(text), place = placeIn(text.replace(/\baccording to [^,.]*/i, ""));
-  const now = ctx.year ?? new Date().getFullYear();
+export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?: string; year?: number; channel?: string; index?: number; dates?: { year: number; label: string }[] } = { look: LOOKS["documentary-gold"] }): PlannedBeat {
+  const look = ctx.look;
+  text = spelled(text);
+  const m = moneyIn(text), share = shareIn(text), years = yearsIn(text), src = sourceIn(text), nums = numbersIn(text), place = placeIn(text.replace(/\baccording to [^,.]*/i, ""));
   const change = /\b(grew|grow|rose|rise|risen|jumped|fell|fall|dropped|from|up from|down from|ago|was|increase|decrease|doubled|went)\b/i.test(text);
   const photo = (why: string) => photoPlan(text, look, ctx.index ?? 0, ctx.topic, why);
+  // places: two or more on a journey is a route on a map; one is a dive from orbit
+  const places = placesIn(text.replace(/\baccording to [^,.]*/i, ""));
+  if (places.length >= 2 && ROUTE.test(text)) return { scene: "route", why: `a route (${places.map((p) => p.name).join(" to ")})`, places, props: {
+    title: cut(headline(text, 60), 60), stops: places.slice(0, 6).map((p) => ({ label: cut(p.name, 28), sub: "" })) } };
   if (place) return satellitePlan(text, place);
+  // A against B: a value on each side of "vs", "compared with", "while"
+  const vs = text.split(/\s(?:vs\.?|versus|compared (?:with|to)|while|whereas)\s/i);
+  if (vs.length === 2) {
+    const a = valueIn(vs[0]), b = valueIn(vs[1]);
+    if (a && b && a.suffix === b.suffix) return { scene: "versus", why: "a comparison of two things", props: {
+      title: cut((src ?? "").toUpperCase(), 60), a: { name: cut(labelOf(vs[0], "One side", 24), 24), note: "" }, b: { name: cut(labelOf(vs[1], "The other", 24), 24), note: "" },
+      rows: [{ label: "", a: a.v, b: b.v, prefix: a.prefix, suffix: a.suffix, decimals: Math.max(a.decimals, b.decimals), better: "none" }] } };
+  }
+  // numbers over time: each year with its value is a point on a line graph
+  const vals = m.length >= 2 ? m.map((x) => x.value) : nums;
+  if (years.length >= 2 && vals.length === years.length) {
+    const big = m.length >= 2 ? cardValue(Math.max(...vals)) : null, div = big?.unit ? { T: 1e12, B: 1e9, M: 1e6 }[big.unit as "T"] : 1;
+    const pts = years.map((y, i) => [y, Math.round((vals[i] / div) * 100) / 100] as [number, number]);
+    const last = pts.reduce((a, q) => (q[0] > a[0] ? q : a));
+    const fmt = `${m.length >= 2 ? "$" : ""}${last[1].toLocaleString("en-US")}${big?.unit ? ` ${{ T: "trillion", B: "billion", M: "million" }[big.unit as "T"]}` : ""}`;
+    const lead = text.slice(0, text.search(/[$\d]/)).replace(/[\s,]*\b(?:was|is|were|are|at|of|in|reached|hit|stood at|about|around|from)\s*$/i, "").trim();
+    return { scene: "graph", why: "numbers over time", props: { title: cut(lead.length > 2 ? lead.replace(/^./, (c) => c.toUpperCase()) : ctx.topic ?? "Over time", 60), sub: src ? cut(`Source: ${src}`, 60) : "",
+      points: pts, prefix: m.length >= 2 ? "$" : "", suffix: big?.unit ?? "", decimals: big?.unit ? 1 : 0, callouts: [{ x: last[0], label: cut(fmt, 28), sub: String(last[0]) }] } };
+  }
   if (m.length >= 2 && change) {
     const [a, b] = m, ca = cardValue(a.value), cb = cardValue(b.value);
     // the older figure goes first: "a year ago it was X" usually comes second in the sentence
@@ -257,6 +372,17 @@ export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?:
     return { scene: "news", why: "a range of values", props: { tab: cut((ctx.topic ?? "THE RANGE").toUpperCase(), 24), headline: cut(text.replace(/[.!?]+$/, ""), 80), sub: "",
       a: { label: full ? "LOWEST" : "FROM", value: a, prefix: "", unit: "" }, b: { label: full ? "HIGHEST" : "TO", value: b, prefix: "", unit: "" }, decimals: 0, delta: full ? cut(`${(b - a).toLocaleString("en-US")} POINTS`, 20) : "", source: src ? cut(`SOURCE: ${src.toUpperCase()}`, 46) : "", bug: cut((ctx.channel ?? "").toUpperCase(), 20) } };
   }
+  // one share of people (a second one makes it a record of figures)
+  const stats = text.match(/\d+(?:\.\d+)?\s?(?:%|percent)|\b\d+ (?:[a-z]+ )?(?:in|out of) (?:every )?\d+/gi)?.length ?? 0;
+  if (share !== null && share > 0 && share < 100 && PEOPLE.test(text) && stats === 1) {
+    // "1 in 5 Americans": a crowd of 5 (up to 20); a percentage: a crowd of 100
+    const o = text.match(/\b(\d+) (?:[a-z]+ )?(?:in|out of) (?:every )?(\d+)\b/i), few = !!o && Number(o[2]) <= 20 && Number(o[1]) < Number(o[2]);
+    const count = few ? Number(o![1]) : Math.max(1, Math.min(99, Math.round(share))), total = few ? Number(o![2]) : 100;
+    const stat = few ? o![0] : text.match(/\d+(?:\.\d+)?\s?(?:%|percent)(?:\s+of)?/i)?.[0] ?? "";
+    const after = text.slice(text.indexOf(stat) + stat.length).trim(), rest = (after.split(/\s+/).length >= 3 ? after : (src ? text.replace(SAYS, "") : text).replace(stat, "")).replace(/^[\s,]*(?:about|nearly|almost|roughly|over|under)?\s*/i, "").replace(/[.!?]+$/, "").trim();
+    return { scene: "crowd", why: "a share of people", props: { count, total, big: cut(few ? `${count} in ${total}` : `${share}%`, 16),
+      label: cut(rest.split(/\s+/).length >= 2 ? headline(rest, 70) : labelOf(text, "people", 70), 70), source: src ? cut(`Source: ${src}`, 60) : "" } };
+  }
   if (src && nums.length + m.length >= 2 && ctx.prev !== "record") {
     const vals = [...m.map((x) => ({ v: x.text, at: text.indexOf(x.text) })), ...nums.map((n) => ({ v: n.toLocaleString("en-US"), at: text.search(new RegExp(`\\b${n.toLocaleString("en-US").replace(/[.,]/g, "\\$&")}\\b`)) }))].sort((a, b) => a.at - b.at).slice(0, 4);
     const rows = vals.map((x, i) => ({ k: cut(text.slice(i ? vals[i - 1].at + vals[i - 1].v.length : 0, x.at).replace(/^[\s,;:.]+|[\s,;:]+$/g, "").split(/\s+/).slice(-5).join(" ") || "Figure", 46), v: cut(x.v, 24) }));
@@ -268,9 +394,14 @@ export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?:
   }
   if (share !== null && share > 0 && share < 100) return { scene: "bars", why: "a share of a whole", props: {
     title: cut(headline(text, 60), 60), parts: [{ label: cut(shareLabel(text, labelOf(text, "This share")), 40), value: `${share}%`, pct: share }, { label: "Everything else", value: `${Math.round((100 - share) * 10) / 10}%`, pct: 100 - share }] } };
-  if (years.length >= 2) {
-    const first = Math.min(...years), span = Math.max(10, Math.round((now - first) * 1.08));
-    return { scene: "timeline", why: "several years", props: { span, marks: years.filter((y) => y !== first).slice(0, 7).map((y) => ({ ago: now - y, label: String(y) })), end: String(first) } };
+  if (NEWS.test(text)) return { scene: "headline", why: "it made the news", props: {
+    headline: cut(headline(text, 70), 90), date: years[0] ? String(years[0]) : "", circle: cut(text.match(/\$?\d+(?:[.,]\d+)*(?:\s?(?:%|percent|million|billion|trillion))?/i)?.[0] ?? "", 40) } };
+  // dates: a rail of the film's dated moments that travels to this one
+  const dates = ctx.dates && ctx.dates.length >= 2 && ctx.dates.some((x) => years.includes(x.year)) ? ctx.dates : years.length >= 2 ? years.map((y) => ({ year: y, label: dateLabel(text, y) })).sort((a, b) => a.year - b.year) : [];
+  if (years.length && dates.some((x) => x.year === years.at(-1))) {
+    const at = dates.findIndex((x) => x.year === years.at(-1)), lo = Math.max(0, Math.min(at - 2, dates.length - 6)), win = dates.slice(lo, lo + 6);
+    const focus = at - lo, from = years.length >= 2 ? win.findIndex((x) => x.year === years[0]) : -1;
+    return { scene: "rail", why: years.length >= 2 ? "several years" : "a dated moment", props: { items: win.map((x) => ({ year: String(x.year), title: cut(x.label, 60), sub: "" })), focus, ...(from >= 0 && from !== focus ? { from } : {}) } };
   }
   return photo(years.length ? "a moment in history" : "no number or place: an archive picture");
 }
@@ -354,17 +485,21 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
   // 2. scenes
   step("plan", `${beats.length} beats`);
   const plans: PlannedBeat[] = [];
+  const dates = datesIn(lines.map(spelled)); // every dated moment in the film: the timeline rail's cards
   beats.forEach((b, i) => {
     const mine = a.beats?.[i];
     const later = !mine && (b.part ?? 0) > 0;
-    const auto = pickScene(later ? b.text : b.sentence ?? b.text, { look, prev: plans[i - 1]?.scene, topic: a.title, channel: a.channel, index: i });
-    if (later && (auto.scene === "evidence" || auto.scene === plans[i - 1]?.scene)) {
+    const auto = pickScene(later ? b.text : b.sentence ?? b.text, { look, prev: plans[i - 1]?.scene, topic: a.title, channel: a.channel, index: i, dates });
+    if (later && (PICTURE.has(auto.scene) || auto.scene === plans[i - 1]?.scene)) {
       // the rest of a long sentence: a picture on its own, so the words on screen aren't a broken half-sentence
-      const pic = photoPlan(b.sentence ?? b.text, look, i, a.title, "the rest of a long sentence");
-      Object.assign(pic.props, { heading: "", stamp: "", layout: "full", mark: false });
-      plans.push(pic); return;
+      plans.push(photoPlan(b.sentence ?? b.text, look, i, a.title, "the rest of a long sentence", true)); return;
     }
     const prev = plans[i - 1];
+    // the rail again: the camera travels on from the card the last shot ended on
+    if (auto.scene === "rail" && prev?.scene === "rail" && auto.props.from === undefined) {
+      const was = (prev.props.items as { year: string }[])[prev.props.focus as number]?.year, at = (auto.props.items as { year: string }[]).findIndex((x) => x.year === was);
+      if (at >= 0 && at !== auto.props.focus) auto.props.from = at;
+    }
     if (!mine && auto.scene === "bars" && prev?.scene === "bars") {
       // shares in a row build one bar: each new share joins the parts already shown
       const shown = (prev.props.parts as { label: string; value: string; pct: number }[]).filter((x) => x.label !== "Everything else");
@@ -382,7 +517,9 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
     const want = mine.scene ?? sceneOfCart ?? (mine.place ? "satellite" : mine.imageQuery || mine.imageAssetId ? "evidence" : undefined);
     let base = auto;
     if (want && want !== auto.scene) {
-      if (want === "evidence") base = photoPlan(b.text, look, i, a.title, "your plan");
+      if (want === "evidence" && !PICTURE.has(auto.scene)) base = photoPlan(b.text, look, i, a.title, "your plan");
+      else if (want === "evidence") base = auto;
+      else if (want === "photo" && !mine.props) base = { ...photoPlan(b.text, { ...look, photos: ["parallax"] }, i, a.title, "your plan") };
       else if (want === "satellite" && mine.place) base = satellitePlan(b.text, mine.place);
       else if (want === "title") base = { scene: "title", props: { title: headline(b.text, 60), subtitle: "" }, why: "your plan" };
       else if (mine.props) base = { scene: want, props: {}, why: "your plan" };
@@ -436,14 +573,23 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
         pl.props.altFrom = ALT[from] ?? 20000; pl.props.altTo = Math.round((ALT[from + n - 1] ?? 5) * 0.6);
       } else plans[i] = photoPlan(beats[i].text, look, i, a.title, "no satellite imagery for this place: a picture instead");
     }
+    if (pl.scene === "route" && pl.places && !pl.props.assetId) {
+      // a real map under the route: one NASA Blue Marble plate framed round every stop
+      const f = routeFrame(pl.places, W, H);
+      try {
+        const r = await find.addMapPlate(projectId, { ...f, width: W, height: H, name: pl.places.map((x) => x.name).join(" to ") }, by);
+        pl.props.assetId = r.assetId; pl.props.credit = "Imagery: NASA Blue Marble";
+      } catch (e) { notes.push(`route map: ${e instanceof Error ? e.message : e}`); }
+      pl.props.stops = (pl.props.stops as { label: string; sub: string }[]).map((x, j) => ({ ...x, ...f.stops[j] }));
+    }
     const q = plans[i];
-    if (q.scene === "evidence" && !q.props.assetId) {
+    if (PICTURE.has(q.scene) && !q.props.assetId) {
       const got = q.imageAssetId ? { assetId: q.imageAssetId, tag: "PHOTO" } : await findPicture(q.imageQuery);
       if (got) Object.assign(q.props, { assetId: got.assetId, tag: q.props.tag ?? got.tag });
     }
   }
   // a picture scene with no picture borrows one already in the film, or becomes a title card
-  for (const [i, pl] of plans.entries()) if (pl.scene === "evidence" && !pl.props.assetId) {
+  for (const [i, pl] of plans.entries()) if (PICTURE.has(pl.scene) && !pl.props.assetId) {
     if (pictures.length) Object.assign(pl.props, pictures[i % pictures.length]);
     else Object.assign(pl, { scene: "title", props: { title: headline(beats[i].text, 60), subtitle: "" }, why: "no picture found: a title card" });
   }
@@ -529,7 +675,7 @@ async function insert(projectId: string, shotId: string, pl: PlannedBeat, startF
   try { await ops.insertCartridge(projectId, { shotId, cartridgeId, startFrame, durationFrames, props }, { by, record: false }); }
   catch (e) {
     // props the cartridge refuses (too long, wrong shape): keep the beat on screen as a title card rather than fail the film
-    await ops.insertCartridge(projectId, { shotId, cartridgeId: "title-card", startFrame, durationFrames, props: { title: cut(String(props.heading ?? props.title ?? props.headline ?? "…"), 120) || "…" } }, { by, record: false });
+    await ops.insertCartridge(projectId, { shotId, cartridgeId: "doc-title", startFrame, durationFrames, props: { title: cut(String(props.heading || props.caption || props.title || props.headline || "…"), 120) || "…" } }, { by, record: false });
     pl.why += ` (${cartridgeId} refused its settings: ${e instanceof Error ? e.message.slice(0, 120) : e})`;
     pl.scene = "title"; delete pl.cartridgeId;
   }

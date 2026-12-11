@@ -3,25 +3,18 @@
 // ground with thin measurement lines), Visual Investigation (greyscale evidence with one red mark) and Broadcast News Package
 // (one fact per screen under a strap). Deterministic: no Math.random.
 import { z } from "zod";
-import { type Ctx, esc, r2, scene } from "./util.ts";
+import { type Ctx, esc, r2 } from "./util.ts";
+import { cineKit } from "./cinema.ts";
 
 const mono = `ui-monospace, "IBM Plex Mono", Menlo, monospace`;
 const display = "var(--font-display, var(--font-body, Inter)), Inter, sans-serif";
 const comma = (v: number) => Math.round(v).toLocaleString("en-US");
 
+// Every scene stands on the cinema stage (lit backdrop, haze, dust, a slow camera with parallax); full-frame pictures
+// cover the backdrop, so there the camera and the dust in front of the picture do the work.
 function kit(ctx: Ctx, bgc: string) {
-  const s = ctx.shotId, d = r2(ctx.durationSec), u = Math.min(ctx.width, ctx.height) / 1080;
-  const px = (n: number) => `${Math.round(n * u)}px`;
-  const t = (f: number) => r2(Math.min(f, d * 0.5));
-  const out = r2(Math.max(d * 0.6, d - 0.2));
-  const build = (o: { css: string; body: string; script: string[] }) => scene(ctx, {
-    css: `#${s}-all { position: absolute; inset: 0; background: ${bgc}; overflow: hidden; font-family: ${display}; color: #eceae4; }
-#${s}-all p, #${s}-all h2 { margin: 0; }
-${o.css}`,
-    body: `<div id="${s}-wrap" class="clip" data-start="0" data-duration="${d}" data-layout-allow-overlap data-layout-allow-overflow><div id="${s}-all">${o.body}</div></div>`,
-    script: `${o.script.join("\n")}\ntl.fromTo("#${s}-all", { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "power1.in", immediateRender: false }, ${out});`,
-  });
-  return { s, d, u, px, t, build, W: ctx.width, H: ctx.height };
+  const k = cineKit(ctx, { bg: bgc, color: "#eceae4", fade: 0.2, push: 0.03, dust: 18 });
+  return { ...k, W: ctx.width, H: ctx.height };
 }
 const flash = (s: string) => `tl.fromTo("#${s}-fl", { opacity: 0.85 }, { opacity: 0, duration: 0.14, ease: "power1.out" }, 0);`;
 
@@ -71,9 +64,9 @@ const docSatellite = {
 #${s}-top { font-family: ${mono}; font-size: ${px(30)}; letter-spacing: 0.12em; line-height: 1.5; text-shadow: 0 0 ${px(14)} #000; min-width: 0; }
 #${s}-top b { display: block; font-size: ${px(40)}; letter-spacing: 0.08em; }
 #${s}-alt { flex: none; font-family: ${mono}; font-size: ${px(32)}; letter-spacing: 0.1em; text-shadow: 0 0 ${px(14)} #000; margin-top: ${px(4)}; }
-#${s}-read { position: absolute; ${tall ? `left: ${px(72)}; right: ${px(72)}` : readLeft ? `right: 62%; width: 34%` : `left: 62%; width: 34%`}; top: ${tall ? 60 : 54}%; box-sizing: border-box; text-align: left; opacity: 0; background: rgba(5,7,10,0.72); padding: ${px(26)} ${px(34)}; border-left: ${px(5)} solid #ffbe55; }
+#${s}-read { position: absolute; ${tall ? `left: ${px(72)}; right: ${px(72)}` : readLeft ? `right: 62%; width: 34%` : `left: 62%; width: 34%`}; top: ${tall ? 60 : 54}%; box-sizing: border-box; text-align: left; opacity: 0; background: rgba(5,7,10,0.72); padding: ${px(26)} ${px(34)}; border-left: ${px(5)} solid var(--color-accent, #ffbe55); }
 #${s}-read small { display: block; font-family: ${mono}; font-size: ${px(30)}; letter-spacing: 0.12em; color: #fff; text-shadow: 0 0 ${px(12)} #000; }
-#${s}-read strong { display: block; font-size: ${px(112)}; font-weight: 300; line-height: 1.05; color: #ffbe55; margin: ${px(6)} 0; text-shadow: 0 0 ${px(26)} rgba(0,0,0,0.9); }
+#${s}-read strong { display: block; font-size: ${px(112)}; font-weight: 300; line-height: 1.05; color: var(--color-accent, #ffbe55); margin: ${px(6)} 0; text-shadow: 0 0 ${px(26)} rgba(0,0,0,0.9); }
 #${s}-read em { display: block; font-style: normal; font-family: ${mono}; font-size: ${px(30)}; color: #d8d6d0; text-shadow: 0 0 ${px(12)} #000; }
 #${s}-cr { position: absolute; left: ${px(72)}; bottom: ${px(48)}; font-family: ${mono}; font-size: ${px(28)}; letter-spacing: 0.06em; color: #c9c7c1; text-shadow: 0 0 ${px(10)} #000; }`,
       body: `${layers}<div id="${s}-shade"></div>
@@ -224,7 +217,7 @@ const docNews = {
   }),
   render(p: any, ctx: Ctx) {
     const k = kit(ctx, "#121417"), { s, px, d } = k;
-    const tall = k.H > k.W, acc = "#f2cf1d", gold = "#d4b064", paper = "#f4f1e8";
+    const tall = k.H > k.W, acc = "var(--color-accent, #f2cf1d)", gold = "#d4b064", paper = "#f4f1e8";
     const fmt = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: p.decimals, maximumFractionDigits: p.decimals });
     // the value shrinks to fit its card: a card holds about 7 characters at full size
     const len = Math.max(...[p.a, p.b].map((x: any) => `${x.prefix}${fmt(x.value)}`.length + x.unit.length * 0.5));
