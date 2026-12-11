@@ -532,3 +532,22 @@ dialog::backdrop { background: rgba(5,6,10,.55); -webkit-backdrop-filter: blur(8
 .tx mark.filler, .tx-words .filler { background: rgba(255,107,107,.18); color: inherit; border-radius: 3px; }
 .tx-words .maybe { background: rgba(255,107,107,.08); }
 .tx-words .sel { background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent) inset; }
+
+/* YouTube tab (a sixth tab: tighten them all so every label fits) */
+.tabs button { padding: 0 3px; font-size: 12px; }
+.yt-sec + .yt-sec { margin-top: 22px; }
+.yt-hint { display: block; margin: -4px 0 8px; }
+.yt-sec > input[type=file] { margin-bottom: 6px; font-size: 12px; }
+.yt-out:not(:empty) { margin-top: 10px; }
+.yt-score { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.yt-score b { font-size: 22px; color: var(--text); }
+.yt-bars, .yt-fixes, .yt-cliffs { list-style: none; margin: 0 0 8px; padding: 0; font-size: 12px; }
+.yt-bars li { display: grid; grid-template-columns: 76px 1fr 26px; align-items: center; gap: 6px; color: var(--muted); }
+.yt-bars li > i { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; }
+.yt-bars li > i > i { display: block; height: 100%; background: var(--accent); }
+.yt-bars b { text-align: right; }
+.yt-fixes li { padding: 4px 0; border-top: 1px solid var(--line); }
+.yt-fixes .bad::before { content: "✕ "; color: #ff6b6b; }
+.yt-fixes .good::before { content: "✓ "; color: var(--accent-text); }
+.yt-cliffs li { padding: 4px 0; }
+.yt-chapters { white-space: pre-wrap; font: 12px/1.6 var(--mono); background: var(--panel-2); padding: 8px 10px; border-radius: 6px; margin: 0 0 8px; }

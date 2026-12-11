@@ -41,6 +41,18 @@ test("edit a talking clip by its words over REST", { timeout: 120_000 }, async (
     let doc = await api("GET", "");
     assert.equal(doc.project.tracks.animation[0].startFrame, 180 - Math.round(cut.removedSec * 30), "the outro moved up");
 
+    const dry = await api("POST", `/clips/${cut.clipId}/cleanup`, { maxPauseSec: 0.5, dryRun: true });
+    assert.equal(dry.dryRun, true); assert.equal(dry.fillers, 1); assert.ok(dry.removedSec > 0 && dry.afterSec < dry.beforeSec);
+    assert.equal((await api("GET", "")).project.version, doc.project.version, "a dry run changes nothing");
+
+    // YouTube tools on this film: chapters need more talk; retention names the words and shot at the drop
+    assert.match((await api("GET", "/youtube/chapters")).error, /too few/);
+    const ret = await api("POST", "/youtube/retention", { csv: Array.from({ length: 11 }, (_, i) => `${i * 10},${100 - i - (i >= 5 ? 20 : 0)}`).join("\n") });
+    assert.equal(ret.status, 200, JSON.stringify(ret));
+    assert.equal(ret.cliffs[0].from, 40); assert.ok(ret.cliffs[0].said.length > 0); assert.ok(ret.cliffs[0].shots[0].startsWith("cam"));
+    const hook = await fetch(base.replace(/projects\/talk$/, "youtube/hook"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Why do your videos die at 30 seconds?" }) }).then((r) => r.json());
+    assert.equal(hook.formula.name, "The Question");
+
     const clean = await api("POST", `/clips/${cut.clipId}/cleanup`, { fillers: true, retakes: true, maxPauseSec: 0.5 });
     assert.equal(clean.status, 200, JSON.stringify(clean));
     assert.equal(clean.fillers, 1);

@@ -11,6 +11,7 @@ import * as oauth from "./oauth.ts";
 import type { Brain } from "./agents.ts";
 import * as ops from "./ops.ts";
 import { HOME, events, projectDir, readStacks } from "./store.ts";
+import * as yt from "./youtube.ts";
 
 type H = (req: Request, res: Response) => Promise<unknown>;
 const wrap = (h: H) => (req: Request, res: Response, next: NextFunction) => h(req, res).then((v) => { if (!res.headersSent) res.json(v ?? { ok: true }); }).catch(next);
@@ -123,6 +124,12 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
   r.post("/projects/:id/style", wrap(async (req) => ops.setStyle(id(req), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/graphics", wrap(async (req) => ops.setGraphics(id(req), req.body, { expectedVersion: ver(req), by })));
   r.post("/projects/:id/chapters", wrap(async (req) => ops.setChapters(id(req), req.body.chapters, { expectedVersion: ver(req), by })));
+  // YouTube channel tools (youtube.ts): the same as the MCP tools score_hook, lint_title, make_chapters, read_retention, rank_outliers
+  r.post("/youtube/hook", wrap(async (req) => yt.scoreHook(String(req.body?.text ?? ""))));
+  r.post("/youtube/title", wrap(async (req) => yt.lintTitle(String(req.body?.title ?? ""), req.body?.thumb ? String(req.body.thumb) : undefined)));
+  r.post("/youtube/outliers", wrap(async (req) => yt.rankOutliers(Array.isArray(req.body?.videos) ? req.body.videos : [], Number(req.body?.min) || undefined)));
+  r.get("/projects/:id/youtube/chapters", wrap(async (req) => yt.makeChapters(await ops.getProject(id(req)), Math.min(20, Math.max(3, Number(req.query.target) || 7)))));
+  r.post("/projects/:id/youtube/retention", wrap(async (req) => yt.projectRetention(await ops.getProject(id(req)), String(req.body?.csv ?? ""))));
   r.post("/projects/:id/undo", wrap(async (req) => ops.undo(id(req), by)));
   r.post("/projects/:id/redo", wrap(async (req) => ops.redo(id(req), by)));
   r.post("/projects/:id/check", wrap(async (req) => ops.checkProject(id(req))));

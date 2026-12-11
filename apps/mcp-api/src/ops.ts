@@ -599,13 +599,15 @@ export const CleanupInput = z.object({
   aggressive: z.boolean().optional().describe("also cut \"you know\", \"I mean\" and \"like\" when set off by commas"),
   retakes: z.boolean().optional().describe("cut false starts, keeping the last take (default true)"),
   maxPauseSec: z.number().min(0.1).max(5).optional().describe("shorten pauses longer than this to this length"),
+  dryRun: z.boolean().optional().describe("only report what would be cut and the length you'd land on; change nothing"),
 });
 export const cutWords = (id: string, clipId: string, a: z.input<typeof CutWordsInput>, o: MutateOpts = {}) =>
   speechEdit(id, (p) => speech.cutWords(p, clipId, CutWordsInput.parse(a)), o);
 export const restoreWords = (id: string, clipId: string, a: { ranges?: [number, number][] } = {}, o: MutateOpts = {}) =>
   speechEdit(id, (p) => speech.restoreWords(p, clipId, z.object({ ranges: WordRanges.optional() }).parse(a)), o);
-export const cleanupSpeech = (id: string, clipId: string, a: z.input<typeof CleanupInput> = {}, o: MutateOpts = {}) =>
-  speechEdit(id, (p) => speech.cleanupSpeech(p, clipId, CleanupInput.parse(a)), o);
+export const cleanupSpeech = async (id: string, clipId: string, a: z.input<typeof CleanupInput> = {}, o: MutateOpts = {}) => a.dryRun
+  ? { ...speech.cleanupSpeech(await load(id), clipId, CleanupInput.parse(a)), dryRun: true } // edits a fresh copy that is never saved
+  : speechEdit(id, (p) => speech.cleanupSpeech(p, clipId, CleanupInput.parse(a)), o);
 
 export async function importTranscript(id: string, assetId: string, words: unknown, o: MutateOpts = {}) {
   const t = parseTranscript(typeof words === "string" ? JSON.parse(await readFile(words, "utf8")) : words);

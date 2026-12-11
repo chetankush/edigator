@@ -1134,10 +1134,10 @@ async function editorView(pid) {
   }
 
   function renderLeft() {
-    const tabs = el("div", { class: "tabs", role: "tablist" }, [["media", "Media"], ["text", "Transcript"], ["shots", "Shots"], ["look", "Style"], ["style", "Sound"]].map(([k, t]) =>
+    const tabs = el("div", { class: "tabs", role: "tablist" }, [["media", "Media"], ["text", "Transcript"], ["shots", "Shots"], ["look", "Style"], ["style", "Sound"], ["yt", "YouTube"]].map(([k, t]) =>
       el("button", { role: "tab", "aria-selected": String(tab === k), onclick: () => { tab = k; renderLeft(); } }, t)));
     const pane = el("div", { class: "pane", role: "tabpanel" });
-    const parts = tab === "media" ? mediaPane() : tab === "text" ? transcriptPane() : tab === "shots" ? shotsPane() : tab === "look" ? artStylePane() : stylePane();
+    const parts = tab === "media" ? mediaPane() : tab === "text" ? transcriptPane() : tab === "shots" ? shotsPane() : tab === "look" ? artStylePane() : tab === "yt" ? youtubePane() : stylePane();
     pane.append(...parts.flat(Infinity).filter(Boolean));
     left.replaceChildren(tabs, pane);
   }
@@ -1474,6 +1474,54 @@ async function editorView(pid) {
       el("select", { onchange: (e) => quiet(edit("POST", "/style", { soundPalette: e.target.value })) },
         Object.entries(cat.soundPalettes).map(([id, s]) => el("option", { value: id, selected: st.p.config.soundPaletteId === id }, s.title))),
       el("small", { class: "faint", style: { display: "block", marginTop: "6px" } }, "Music ducks under voice and the export is normalised to −14 LUFS."),
+    ];
+  }
+
+  // -- YouTube: hook score, title + thumbnail lint, chapters, retention (youtube.ts; the MCP tools do the same)
+  const yt = {}; // inputs and last results, kept while switching tabs
+  function ytSection(key, title, hint, inputs, label, go, draw) {
+    const box = el("div", { class: "yt-out" }, yt[key] ? draw(yt[key]) : null);
+    const btn = el("button", { class: "btn", style: { width: "100%" }, onclick: async () => {
+      btn.disabled = true;
+      try { yt[key] = await go(); box.replaceChildren(draw(yt[key])); } catch (e) { box.replaceChildren(el("p", { class: "muted" }, e.message)); } finally { btn.disabled = false; }
+    } }, label);
+    return el("div", { class: "yt-sec" }, el("div", { class: "section-title" }, title), el("small", { class: "faint yt-hint" }, hint), inputs, btn, box);
+  }
+  const ytKeep = (k, input) => { input.addEventListener("input", () => { yt[k] = input.value; }); return input; };
+  const fixList = (fixes) => el("ul", { class: "yt-fixes" }, fixes.map((f) => el("li", {}, f)));
+  function youtubePane() {
+    const hookText = ytKeep("hookText", el("textarea", { rows: 4, placeholder: "Your opening line, or the whole script" }));
+    hookText.value = yt.hookText ?? st.p.config.brief?.script ?? "";
+    const title = ytKeep("titleText", el("input", { type: "text", placeholder: "Title", value: yt.titleText ?? "" }));
+    const thumb = ytKeep("thumbText", el("input", { type: "text", placeholder: "Words on the thumbnail (optional)", value: yt.thumbText ?? "" }));
+    const csvFile = el("input", { type: "file", accept: ".csv,text/csv" });
+    const csvText = ytKeep("csvText", el("textarea", { rows: 3, placeholder: "…or paste the CSV here" }));
+    csvText.value = yt.csvText ?? "";
+    const toFrame = (sec) => Math.round(sec * fps());
+    return [
+      ytSection("hook", "Hook score", "The first 15 seconds decide who stays. Scores the opening against 21 hook formulas.", field("Opening", hookText), "Score hook",
+        () => api("POST", "/youtube/hook", { text: hookText.value }),
+        (r) => el("div", {},
+          el("div", { class: "yt-score" }, el("b", {}, String(r.verdict)), ` ${r.band} · ${r.formula ? r.formula.name : "no formula"}`),
+          el("ul", { class: "yt-bars" }, Object.entries(r.properties).map(([k, v]) => el("li", {}, el("span", {}, k.toLowerCase()), el("i", {}, el("i", { style: { width: `${v}%` } })), el("b", {}, String(v))))),
+          fixList(r.fixes), el("small", { class: "faint" }, r.note))),
+      ytSection("title", "Title + thumbnail", "Checked as a pair: the thumbnail should say what the title doesn't.", [field("Title", title), field("Thumbnail text", thumb)], "Check title",
+        () => api("POST", "/youtube/title", { title: title.value, thumb: thumb.value }),
+        (r) => el("div", {}, el("div", { class: "yt-score" }, el("b", {}, String(r.score)), " / 100"),
+          el("ul", { class: "yt-fixes" }, r.issues.map((i) => el("li", { class: "bad" }, i.message)), r.good.map((g) => el("li", { class: "good" }, g))))),
+      ytSection("chapters", "Chapters", "“0:00 Title” lines for the description, from this video's chapters or what is said.", null, "Make chapters",
+        () => api("GET", `/projects/${pid}/youtube/chapters`),
+        (r) => el("div", {}, el("pre", { class: "yt-chapters" }, r.text),
+          el("button", { type: "button", class: "btn sm", onclick: async (e) => { await navigator.clipboard.writeText(r.text); e.currentTarget.textContent = "Copied"; } }, "Copy chapters"),
+          r.note ? el("small", { class: "faint", style: { display: "block", marginTop: "6px" } }, r.note) : null)),
+      ytSection("retention", "Retention", "YouTube Studio → Analytics → Engagement → audience retention → download. Shows what was on screen where viewers left.",
+        [csvFile, csvText], "Read retention",
+        async () => api("POST", `/projects/${pid}/youtube/retention`, { csv: csvFile.files[0] ? await csvFile.files[0].text() : csvText.value }),
+        (r) => el("div", {}, el("div", { class: "yt-score" }, el("b", {}, `-${r.hookLeak}%`), ` in the opening (${r.hookVerdict})`),
+          el("ul", { class: "yt-cliffs" }, r.cliffs.filter((c) => c.atSec !== null).map((c) => el("li", {},
+            el("button", { type: "button", class: "btn sm", title: "Go there", onclick: () => seek(toFrame(c.atSec)) }, fmt(toFrame(c.atSec), fps()).replace(/\.\d+$/, "")),
+            el("b", {}, ` -${c.lost}% `), c.said ? el("span", { class: "faint" }, `“${c.said}”`) : null))),
+          fixList(r.fixes.filter((f) => !f.startsWith("At "))))), // the cliffs are listed above
     ];
   }
 

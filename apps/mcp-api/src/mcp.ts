@@ -11,6 +11,7 @@ import * as ops from "./ops.ts";
 import { CAPTION_STYLES } from "@editor/hyperframes-bridge";
 import { CAPTION_STYLE_IDS, Crop } from "@editor/schema";
 import { events } from "./store.ts";
+import * as yt from "./youtube.ts";
 
 const Id = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/, "lowercase letters, digits and '-', starting with a letter");
 const Frame = z.number().int().nonnegative();
@@ -165,7 +166,7 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
     projectId: Id, clipId: Id, ranges: ops.CutWordsInput.shape.ranges, expectedVersion: Version,
   }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.restoreWords(projectId, clipId, a, { expectedVersion, by })));
 
-  tool("cleanup_speech", "One-click speech cleanup on a clip with a transcript: cut filler words, false starts (keeps the last take) and shorten long pauses. Returns what was cut and the seconds saved.", {
+  tool("cleanup_speech", "One-click speech cleanup on a clip with a transcript: cut filler words, false starts (keeps the last take) and shorten long pauses. Returns what was cut and the seconds saved. dryRun: true only reports it (the dead air, fillers and false starts, and the length you would land on) and cuts nothing.", {
     projectId: Id, clipId: Id, ...ops.CleanupInput.shape, expectedVersion: Version,
   }, async ({ projectId, clipId, expectedVersion, ...a }) => ok(await ops.cleanupSpeech(projectId, clipId, a, { expectedVersion, by })));
 
@@ -283,6 +284,24 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
   tool("add_music", `Add a Creative Commons music bed (Kevin MacLeod, CC BY 4.0, credited in CREDITS.md) to the project as an asset; place it with add_media_clip role "music" (it ducks under the voice). Tracks: ${find.MUSIC.map((m) => `${m.title} (${m.mood})`).join(", ")}.`, {
     projectId: Id, mood: z.enum(find.MUSIC_MOODS).optional(), title: z.string().max(60).optional(),
   }, async ({ projectId, ...a }) => ok(await find.addMusic(projectId, a, by)));
+
+  // YouTube channel tools (ported from youtube-agent-skill, MIT): rules of thumb measured on real videos, not predictions of views.
+  tool("score_hook", "Score a YouTube hook, or a script's opening (its first sentences up to 24 words): specificity, address, stakes, curiosity and brevity 0-100, a verdict (STRONG 72+, WORKABLE 55+, WEAK), which of 21 hook formulas it uses, and concrete fixes. A low score is a reason to look again, not a verdict on the video.", {
+    text: z.string().min(1).max(20000),
+  }, async ({ text }) => ok(yt.scoreHook(text)));
+  tool("lint_title", "Lint a YouTube title and the words on its thumbnail as a pair: length (desktop 60, mobile 40 characters), shouting, vague words, no number, filler up front, thumbnail repeating the title. Returns a 0-100 score, issues and what is good.", {
+    title: z.string().min(1).max(300), thumb: z.string().max(200).optional().describe("the words on the thumbnail"),
+  }, async ({ title, thumb }) => ok(yt.lintTitle(title, thumb)));
+  tool("make_chapters", "YouTube chapters (\"0:00 Title\" lines for the description) for the edited film: the project's own chapters when it has them, otherwise drafted from what is said (breaks at pauses where the topic changes; retitle them). Says whether YouTube will accept them (3+, first at 0:00, each 10 s+).", {
+    projectId: Id, target: z.number().int().min(3).max(20).optional().describe("how many chapters to aim for (default 7)"),
+  }, async ({ projectId, target }) => ok(yt.makeChapters(await ops.getProject(projectId), target)));
+  tool("read_retention", "Read a YouTube Studio audience-retention export (the CSV text: Analytics > Engagement > audience retention > download) for this project's video: hook leak in the first 30 s, the cliffs where viewers left with what was said and which shots were on screen there, the slide across the middle, and the fixes.", {
+    projectId: Id, csv: z.string().min(1).max(2_000_000),
+  }, async ({ projectId, csv }) => ok(yt.projectRetention(await ops.getProject(projectId), csv)));
+  tool("rank_outliers", "Rank videos the user collected (channel, title, views) by how far each beat its own channel's median views, with the hook formula its title uses. Needs 4+ videos per channel; offline, no YouTube API.", {
+    videos: z.array(z.object({ channel: z.string(), title: z.string(), views: z.number().nonnegative(), url: z.string().optional() })).max(5000),
+    min: z.number().positive().optional().describe("smallest multiple of the channel median to list (default 1.5)"),
+  }, async ({ videos, min }) => ok(yt.rankOutliers(videos, min)));
 
   tool("undo", "Undo the last change to the project.", { projectId: Id }, async ({ projectId }) => ok(short(await ops.undo(projectId, by))));
   tool("redo", "Redo the last undone change.", { projectId: Id }, async ({ projectId }) => ok(short(await ops.redo(projectId, by))));
