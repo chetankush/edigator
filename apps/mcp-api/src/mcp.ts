@@ -254,6 +254,7 @@ export function buildMcpServer({ by = "agent", who = null as access.Who } = {}):
     ...doc.DocShape.shape, export: z.boolean().default(false).describe("also render the MP4 (about 5 minutes per 40 seconds of film)"),
   }, async ({ export: exp, ...input }) => {
     const a = doc.DocArgs.parse(input);
+    access.assertDocLength(who, doc.docChars(a));
     const base = a.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+|-+$/g, "").slice(0, 36) || "documentary";
     const p = await access.createFor(who, doc.docProjectArgs(`${base}-${Math.random().toString(36).slice(2, 6)}`, a), by);
     const r = await doc.makeDocumentary(p.id, a, { by });

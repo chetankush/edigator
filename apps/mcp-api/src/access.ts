@@ -43,6 +43,13 @@ export function exportFor(who: Who, projectId: string, name?: string) {
   return { job: started.job, done };
 }
 
+/** Documentaries within the plan's length: Free makes short films (about 6 minutes), Pro and up long-form (about 30). */
+export function assertDocLength(who: Who, chars: number) {
+  if (!who) return;
+  const plan = accounts.PLANS[who.plan] ?? accounts.PLANS.free;
+  if (chars > plan.docMaxChars) throw new accounts.LimitError(`Documentaries on the ${plan.title} plan are up to about ${Math.round(plan.docMaxChars / 900)} minutes (${plan.docMaxChars.toLocaleString("en-US")} characters of script); this one has ${chars.toLocaleString("en-US")}. Upgrade for long-form films.`);
+}
+
 /** Make shorts from one of your projects: the new projects are yours too, titled by their clip. */
 export async function makeShortsFor(who: Who, projectId: string, input: Parameters<typeof ops.makeShorts>[1], by: string) {
   assertOwns(who, projectId);

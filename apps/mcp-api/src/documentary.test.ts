@@ -140,6 +140,64 @@ test("the evidence ring stays on the photo and off the text, wide and tall", () 
   }
 });
 
+test("chapters: headings start chapters and are never spoken; stamps read like YouTube's", () => {
+  const c = doc.chaptersOf("Opening line here.\n\n## The Gold Years\n\nFirst. Second.\n\nThird.\n\nCHAPTER 2: Paper Money\nFourth.\n\n# Empty\n\n## Last one ##\n\nFifth.");
+  assert.deepEqual(c.map((x) => x.title), [null, "The Gold Years", "Paper Money", "Empty", "Last one"]);
+  assert.deepEqual(c[1].paras, [["First.", "Second."], ["Third."]]);
+  assert.deepEqual(c[3].paras, [], "a heading with nothing under it");
+  assert.deepEqual(doc.sentences("## Intro\n\nHi there.\n\nChapter one began badly, he said."), ["Hi there.", "Chapter one began badly, he said."], "prose that starts with 'Chapter' is narration");
+  assert.deepEqual([doc.clock(0), doc.clock(65.9), doc.clock(3725)], ["0:00", "1:05", "1:02:05"]);
+});
+
+test("limits: a 20-minute script fits, longer is refused; Free caps documentary length, Pro allows long-form", async () => {
+  const minute = "The dollar changed hands again and again across the country, year after year. ".repeat(12); // about 950 characters
+  assert.ok(doc.DocArgs.safeParse({ title: "Long", script: minute.repeat(20) }).success, `${minute.length * 20} characters`);
+  assert.ok(!doc.DocArgs.safeParse({ title: "Too long", script: "x".repeat(doc.MAX_CHARS + 1) }).success);
+  assert.ok(doc.DocArgs.safeParse({ title: "Plan", beats: Array.from({ length: 300 }, (_, i) => ({ text: `Beat ${i}.` })) }).success, "300 beats");
+  const access = await import("./access.ts"), accounts = await import("./accounts.ts");
+  const user = (plan: "free" | "pro") => ({ id: "u", email: "u@x.io", plan, created: 0 });
+  assert.throws(() => access.assertDocLength(user("free"), 9000), (e: any) => e.status === 402 && /about 6 minutes/.test(e.message));
+  access.assertDocLength(user("free"), 5000);
+  access.assertDocLength(user("pro"), 27000);
+  access.assertDocLength(null, doc.MAX_CHARS); // the local owner: no plan limits
+  assert.equal(accounts.PLANS.pro.docMaxChars, doc.MAX_CHARS);
+  assert.equal(doc.docChars({ beats: [{ text: "ab" }, { text: "cd" }] }), 5);
+});
+
+test("a long film stays varied: no shot like the one before, scenes spread out, searches and places not worn out", () => {
+  const rows = [
+    (i: number) => `In ${1800 + i * 3}, the bank in town printed a new kind of note.`,
+    () => "Dollars passed from hand to hand, and nobody asked where they came from.",
+    (i: number) => `The debt reached $${20 + i} billion that year.`,
+    () => "The Treasury Building in Washington kept the records.",
+    () => "Money changed what people could build.",
+    (i: number) => `About ${10 + (i % 60)} percent of Americans paid in cash.`,
+    () => "Families saved what they could, and the banks lent the rest.",
+  ];
+  const script = Array.from({ length: 40 }, (_, i) => rows.map((r) => r(i)).join(" ")).join("\n\n");
+  let t = 0;
+  const units = doc.sentences(script).map((s) => { const d = Math.max(1.5, s.split(" ").length * 0.33); const u = { text: s, start: t, end: t + d }; t += d + 0.3; return u; });
+  const beats = doc.splitBeats(units);
+  const plans = doc.planFilm(beats, { look: gold, title: "Money in America" });
+  assert.ok(plans.length > 250, `${plans.length} shots`);
+  for (let i = 1; i < plans.length; i++) {
+    const cont = (plans[i].scene === "rail" || plans[i].scene === "bars") && plans[i - 2]?.scene !== plans[i].scene;
+    if (!cont) assert.notEqual(doc.lookOf(plans[i]), doc.lookOf(plans[i - 1]), `shots ${i - 1} and ${i} look alike: ${doc.lookOf(plans[i])}`);
+    const win = plans.slice(Math.max(0, i - 5), i + 1);
+    if (!["photo", "evidence"].includes(plans[i].scene)) assert.ok(win.filter((q) => q.scene === plans[i].scene).length <= 2, `${plans[i].scene} three times in six shots at ${i}`);
+  }
+  const kinds = new Set(plans.map((p) => p.scene));
+  for (const k of ["counter", "rail", "crowd", "satellite", "photo", "evidence"]) assert.ok(kinds.has(k as any), `the film uses ${k}`);
+  const dives = plans.filter((p) => p.scene === "satellite").length;
+  assert.ok(dives <= 2, `${dives} dives onto the Treasury Building`);
+  const queries = plans.flatMap((p) => (p.imageQuery ? [p.imageQuery] : []));
+  const most = Math.max(...Object.values(Object.groupBy(queries, (q) => q)).map((x) => x!.length));
+  assert.ok(most <= queries.length / 6, `one search runs ${most} times of ${queries.length}`);
+  const pics = plans.filter((p) => p.scene === "photo");
+  assert.ok(new Set(pics.map((p) => `${p.props.focusX},${p.props.focusY}`)).size >= 4 && pics.some((p) => p.props.print) && pics.some((p) => p.props.grade), "photo camera moves and grades rotate");
+  assert.ok(new Set(plans.filter((p) => p.scene === "evidence").map((p) => p.props.pan)).size >= 4, "evidence pans rotate");
+});
+
 // ---- a whole build with no network, no voice model ---------------------------------------------------
 
 function stubFile(kind: "jpg" | "mp3" | "wav", out: string, seconds = 5) {
@@ -220,4 +278,38 @@ test("an agent's own beat plan is followed, with the heuristic filling the gaps"
   assert.ok((p.tracks.animation[0].props!.plates as string[]).length >= 2, "plates fetched for the plan's place");
   assert.equal(p.tracks.animation.find((c) => c.cartridgeId === "doc-counter")!.props!.label, "TROY OUNCES");
   assert.equal(p.tracks.audio.filter((c) => c.role === "music").length, 0);
+});
+
+test("chapters become title cards in pauses of the voice, YouTube stamps and music that changes at each chapter", { timeout: 240_000 }, async () => {
+  const said: { lines: string[]; gaps: number[] }[] = [];
+  doc.voice.speak = async (lines, out, o: any) => {
+    said.push({ lines, gaps: o.gaps });
+    const spans: [number, number][] = [];
+    let t = 0;
+    for (const [i, l] of lines.entries()) { const d = Math.max(2, l.split(" ").length * 0.33); spans.push([t, t + d]); t += d + o.gaps[i]; }
+    stubFile("wav", join(home, "v.wav"), t); execFileSync("cp", [join(home, "v.wav"), out]);
+    return { durationSec: t, lines: spans };
+  };
+  const a = doc.DocArgs.parse({ title: "Money, in chapters", script: "Money is older than writing, and it has changed shape many times.\n\n## Paper\n\nPaper money began as a receipt for coins kept somewhere safe.\n\n## Plastic\n\nThen came cards, and the money stopped being something you could hold." });
+  await ops.createProject(doc.docProjectArgs("chapters-test", a));
+  const r = await doc.makeDocumentary("chapters-test", a, { selfCheck: false });
+  assert.ok(!said[0].lines.some((l) => /Paper$|Plastic$|##/.test(l)), "headings are not read out");
+  assert.equal(said[0].lines.length, 3);
+  assert.deepEqual(said[0].gaps, [3.2, 3.2, 0.6], "a long pause before each chapter");
+  const cards = r.beats.filter((b) => b.why === "chapter title");
+  assert.deepEqual(cards.map((b) => b.text), ["Paper", "Plastic"]);
+  const p = await ops.getProject("chapters-test");
+  assert.deepEqual(cards.map((b) => p.tracks.animation.find((c) => c.id === b.shotId)!.props!.kicker), ["CHAPTER 1", "CHAPTER 2"]);
+  for (const c of cards) assert.ok(c.endSec - c.startSec >= 2.5, `card ${c.text}: ${c.endSec - c.startSec}s`);
+  assert.deepEqual(r.chapters.map((c) => c.title), ["Intro", "Paper", "Plastic"]);
+  assert.equal(r.chapters[0].startSec, 0);
+  assert.deepEqual(r.chapters.slice(1).map((c) => c.startSec), cards.map((c) => c.startSec));
+  assert.equal(r.youtubeChapters.split("\n")[0], "0:00 Intro");
+  assert.match(r.youtubeChapters, /^0:0\d Paper$/m);
+  // the voice is silent under each card: the card starts after the line before it ends
+  const vStart = p.tracks.audio.find((c) => c.role === "voice")!.startFrame / 30;
+  assert.equal(vStart, 0.5);
+  const music = p.tracks.audio.filter((c) => c.role === "music");
+  assert.ok(music.length >= 3, "a bed per chapter");
+  assert.ok(cards.every((c) => music.some((m) => Math.abs(m.startFrame / 30 - c.startSec) < 0.05)), "a new bed starts with each chapter card");
 });
