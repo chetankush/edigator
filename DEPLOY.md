@@ -8,13 +8,14 @@ One container runs everything: the website, the web editor, the REST API, and th
   - Plan on 2 vCPU and 4 GB RAM for a few users at a time.
   - Each extra export slot needs about 1 vCPU and 1.5 GB.
 - **Disk.** The image is about 3 GB including models. On top of that, allow for user storage: Free accounts get 2 GB each, Pro accounts 50 GB.
+- **An x86-64 (amd64) server, not ARM.** On x86 the image renders with Google's pinned headless Chrome, which HyperFrames is built and tested on. Google publishes no Linux ARM build, so an ARM server (Hetzner CAX, AWS Graviton, Ampere) falls back to Debian's Chromium. In testing (Dec 2026), that Chromium froze on the first frame of a text-only title card, and the export failed after 5 minutes. Scenes with pictures rendered fine. The same card rendered correctly on x86. On an ARM build machine (such as an Apple Silicon Mac), build with `docker build --platform linux/amd64 .`.
 - **HTTPS in front.** Claude's connector and the login cookie both need it. Fly, Render and Railway terminate TLS for you. On a VPS, put Caddy in front (`edigator.example.com { reverse_proxy 127.0.0.1:8080 }`).
 
 ## Hosts that work (pick one, nothing is set up yet)
 
 | Host | Why | Notes |
 |---|---|---|
-| **A VPS** (Hetzner CX32 or similar, about €7/month) | Cheapest for CPU-heavy rendering, with a disk you control | Install Docker and Caddy, then `docker compose up -d`. Set `EDIGATOR_TRUST_PROXY=1`. |
+| **A VPS** (Hetzner CX32 or similar x86 plan, not the ARM CAX line, about €7/month) | Cheapest for CPU-heavy rendering, with a disk you control | Install Docker and Caddy, then `docker compose up -d`. Set `EDIGATOR_TRUST_PROXY=1`. |
 | **Fly.io** | Simple deploys, volumes, TLS | Run `fly launch` with the Dockerfile and add a volume mounted at `/data`. Use a `performance-2x` machine or bigger; shared CPUs render slowly. One machine only (see Limits). |
 | **Render / Railway** | A dashboard instead of SSH | Use a Docker service with a persistent disk at `/data`. Pick a 2 GB+ plan; free tiers sleep and have no disk. |
 
