@@ -42,11 +42,17 @@ ENV NODE_ENV=production \
     EDIGATOR_ACCOUNTS=1 \
     EDIGATOR_HOME=/data/projects \
     EDIGATOR_PYTHON=/opt/venv/bin/python \
-    HYPERFRAMES_BROWSER_PATH=/usr/bin/chromium \
+    HYPERFRAMES_BROWSER_PATH=/opt/hf/chrome \
     HF_HUB_OFFLINE=1 \
     HYPERFRAMES_NO_TELEMETRY=1 DO_NOT_TRACK=1
-RUN mkdir -p /data/projects && chown -R node:node /data
+RUN mkdir -p /data/projects /opt/hf && chown -R node:node /data /opt/hf
 USER node
+# Renderer browser: Google's pinned chrome-headless-shell on x86-64 (what HyperFrames is tested with).
+# Google publishes no Linux ARM build, so ARM hosts fall back to Debian's Chromium.
+RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+      HYPERFRAMES_BROWSER_PATH= HOME=/opt/hf packages/hyperframes-bridge/node_modules/.bin/hyperframes browser ensure >/dev/null && \
+      ln -s "$(HYPERFRAMES_BROWSER_PATH= HOME=/opt/hf packages/hyperframes-bridge/node_modules/.bin/hyperframes browser path | tail -1)" /opt/hf/chrome; \
+    else ln -s /usr/bin/chromium /opt/hf/chrome; fi
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s CMD curl -fsS http://127.0.0.1:8080/healthz >/dev/null || exit 1
