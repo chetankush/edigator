@@ -79,7 +79,8 @@ export function cineKit(ctx: Ctx, o: { bg?: string; color?: string; fade?: numbe
 :where(#${s}-all) :where(p, h2, h3) { margin: 0; }
 ${st.css}
 ${b.css}`,
-    body: `<div id="${s}-wrap" class="clip" data-start="0" data-duration="${d}" data-layout-allow-overlap data-layout-allow-overflow><div id="${s}-all">${st.back}<div id="${s}-mid">${b.body}</div>${st.front}</div></div>`,
+    // a scene with footage leaves the wrapper untimed: a timed <video> may not sit inside another timed element
+    body: `<div id="${s}-wrap"${b.body.includes("<video") ? "" : ` class="clip" data-start="0" data-duration="${d}"`} data-layout-allow-overlap data-layout-allow-overflow><div id="${s}-all">${st.back}<div id="${s}-mid">${b.body}</div>${st.front}</div></div>`,
     script: [...b.script, ...st.script, `tl.fromTo("#${s}-all", { opacity: 1 }, { opacity: 0, duration: ${fade}, ease: "power1.in", immediateRender: false }, ${out});`].join("\n"),
   });
   /** A widget pops in with a slight overshoot. */

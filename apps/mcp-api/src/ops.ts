@@ -188,7 +188,7 @@ export async function addAsset(id: string, a: { assetId: string; path: string; k
   const p = await mutate(id, (p) => {
     p.assets[a.assetId] = { id: a.assetId, kind, path: a.path, durationSec: facts.durationSec, hasAudio: facts.hasAudio, width: facts.width, height: facts.height };
   }, { by });
-  if (kind !== "image") void ingest(id, a.assetId, a.path, kind, a.music).catch((e) => events.emit("job", { id: `ingest-${a.assetId}`, projectId: id, kind: "ingest", state: "error", error: String(e) }));
+  if (kind !== "image") void ingest(id, a.assetId, a.path, kind, a.music || !facts.hasAudio) // silent footage: no words to transcribe.catch((e) => events.emit("job", { id: `ingest-${a.assetId}`, projectId: id, kind: "ingest", state: "error", error: String(e) }));
   return { assetId: a.assetId, kind, durationSec: facts.durationSec, durationFrames: facts.durationSec ? Math.floor(facts.durationSec * p.config.fps) : null, version: p.version };
 }
 

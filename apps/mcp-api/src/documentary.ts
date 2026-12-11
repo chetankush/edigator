@@ -425,13 +425,14 @@ export const DocShape = z.object({
   voice: z.string().regex(/^[a-z]{2}_[a-z]+$/).default("am_michael").describe("a local Kokoro voice: am_michael, am_adam, af_heart, af_bella, bm_george, bf_emma…"),
   speed: z.number().min(0.7).max(1.4).optional(), channel: z.string().max(20).optional().describe("channel name for the news bug and the closing card"),
   music: z.enum([...find.MUSIC_MOODS, "none"]).optional().describe("mood of the music bed (defaults to the look's)"), endCard: z.boolean().default(true),
+  broll: z.enum(["mix", "video", "stills"]).default("mix").describe("picture beats: archive film clips where found (video), every other one (mix), or still photos only (stills)"),
 });
 export const DocArgs = DocShape.refine((a) => a.script?.trim() || a.beats?.length, "give a script or beats");
 export interface DocInput {
   title: string; script?: string; voice?: string; speed?: number; look?: string; aspect?: "16:9" | "9:16"; channel?: string;
   /** your own beat plan: each beat is spoken in order; give scene or cartridgeId (+props) and optionally imageQuery, imageAssetId or place */
   beats?: { text: string; scene?: Scene; cartridgeId?: string; props?: Record<string, unknown>; imageQuery?: string; imageAssetId?: string; place?: { name: string; lat: number; lon: number } }[];
-  music?: find.Mood | "none"; endCard?: boolean;
+  music?: find.Mood | "none"; endCard?: boolean; broll?: "mix" | "video" | "stills";
 }
 
 /** Arguments for creating the project a documentary is built in. */
@@ -554,6 +555,27 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
     }
     return null;
   };
+  // moving footage for a picture beat ("mix": every other one) that a clip can cover; null means use a still
+  const filmCache = new Map<string, find.FoundVideo[]>();
+  let pictureBeats = 0;
+  const findFootage = async (i: number, q: PlannedBeat): Promise<{ assetId: string; tag: string } | null> => {
+    const mode = a.broll ?? "mix", dur = (i + 1 < beats.length ? starts[i + 1] : tEnd) - starts[i];
+    if (mode === "stills" || q.scene === "object" || q.imageAssetId || (mode === "mix" && pictureBeats++ % 2) || dur > find.CLIP_SEC - 0.2) return null;
+    for (const query of [...new Set([q.imageQuery, a.title].filter(Boolean))] as string[]) {
+      if (!filmCache.has(query)) filmCache.set(query, await find.findVideos(query, { limit: 4 }).then((r) => { notes.push(...r.skipped.map((s) => `video search: ${s}`)); return r.results; }).catch(() => []));
+      const words = query.toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !/^\d+s?$/.test(w));
+      for (const f of filmCache.get(query)!.filter((f) => !used.has(f.url) && (f.durationSec ?? find.CLIP_SEC) >= dur && !/cartoon|animated|animation/i.test(f.about ?? "")
+        // footage must match two of the search words (one, for a one-word search): a single shared word finds anything
+        && words.filter((w) => `${f.title} ${f.about ?? ""}`.toLowerCase().includes(w)).length >= Math.min(2, words.length))) {
+        used.add(f.url);
+        try {
+          const r = await find.addFoundVideo(projectId, f, by);
+          if (r.durationSec >= dur) return { assetId: r.assetId, tag: `FILM · ${{ archive: "PRELINGER ARCHIVES", wikimedia: "WIKIMEDIA COMMONS", nasa: "NASA" }[f.source]}` };
+        } catch (e) { notes.push(`skipped a video: ${e instanceof Error ? e.message.slice(-200) : e}`); }
+      }
+    }
+    return null;
+  };
   for (const [i, pl] of plans.entries()) {
     if (pl.scene === "satellite" && pl.place && !(pl.props.plates as string[] | undefined)?.length) {
       const key = `${pl.place.lat},${pl.place.lon}`;
@@ -582,9 +604,12 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
       } catch (e) { notes.push(`route map: ${e instanceof Error ? e.message : e}`); }
       pl.props.stops = (pl.props.stops as { label: string; sub: string }[]).map((x, j) => ({ ...x, ...f.stops[j] }));
     }
-    const q = plans[i];
+    let q = plans[i];
     if (PICTURE.has(q.scene) && !q.props.assetId) {
-      const got = q.imageAssetId ? { assetId: q.imageAssetId, tag: "PHOTO" } : await findPicture(q.imageQuery);
+      const film = await findFootage(i, q);
+      // footage plays in the evidence frame, full bleed (the photo scene's depth layers are made for stills)
+      if (film && q.scene === "photo") q = plans[i] = { ...q, scene: "evidence", props: { heading: q.props.caption, stamp: q.props.sub, sub: "", layout: "full", side: i % 4 < 2 ? "right" : "left", mark: false, pan: i % 2 ? -0.4 : 0.4 } };
+      const got = film ?? (q.imageAssetId ? { assetId: q.imageAssetId, tag: "PHOTO" } : await findPicture(q.imageQuery));
       if (got) Object.assign(q.props, { assetId: got.assetId, tag: q.props.tag ?? got.tag });
     }
   }

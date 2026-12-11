@@ -9,26 +9,30 @@ import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promis
 import { extname, join } from "node:path";
 import { promisify } from "node:util";
 import { probe } from "@editor/ingest";
-import { HOME, mediaDir, projectDir } from "./store.ts";
+import { HOME, load, mediaDir, projectDir } from "./store.ts";
 import { addAsset } from "./ops.ts";
 
 const run = promisify(execFile);
 
-/** The network seam: tests swap net.fetch for a stub. */
-export const net = { fetch: (u: string, init?: RequestInit) => globalThis.fetch(u, init), sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)) };
+/** The network seam: tests swap net.fetch for a stub, and net.media (what ffmpeg reads for a video URL) for a local file. */
+export const net = { fetch: (u: string, init?: RequestInit) => globalThis.fetch(u, init), sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)), media: (u: string) => u };
 
 // A descriptive client name and nothing about the user, as the Wikimedia User-Agent policy asks.
 const UA = "edigator-documentary/1.0 (local video editor; free-licence asset finder)";
-const GAP: Record<string, number> = { "commons.wikimedia.org": 1500, "upload.wikimedia.org": 1500, "www.loc.gov": 1000 };
+const GAP: Record<string, number> = { "commons.wikimedia.org": 1500, "upload.wikimedia.org": 1500, "www.loc.gov": 1000, "archive.org": 1000 };
 const last = new Map<string, number>();
+/** Wait for this host's turn: a minimum gap since our last request to it. */
+async function pace(host: string) {
+  const wait = (last.get(host) ?? 0) + (GAP[host] ?? 400) - Date.now();
+  if (wait > 0) await net.sleep(wait);
+  last.set(host, Date.now());
+}
 
 /** GET with a polite pace per host and backoff on 429/503 (Wikimedia rate-limits fast clients). */
 export async function politeFetch(url: string, tries = 5): Promise<Response> {
   const host = new URL(url).host;
   for (let n = 0; ; n++) {
-    const wait = (last.get(host) ?? 0) + (GAP[host] ?? 400) - Date.now();
-    if (wait > 0) await net.sleep(wait);
-    last.set(host, Date.now());
+    await pace(host);
     const r = await net.fetch(url, { headers: { "user-agent": UA, "api-user-agent": UA } });
     if ((r.status !== 429 && r.status !== 503) || n >= tries - 1) return r;
     const after = Number(r.headers.get("retry-after"));
@@ -145,7 +149,7 @@ export async function fetchVerified(url: string, kind: "image" | "audio"): Promi
 
 // ---- credits -------------------------------------------------------------------------------------------
 
-export interface Credit { assetId: string; kind: "image" | "satellite" | "music" | "voice"; title: string; author: string; licence: string; source: string; credit: string }
+export interface Credit { assetId: string; kind: "image" | "video" | "satellite" | "music" | "voice"; title: string; author: string; licence: string; source: string; credit: string }
 
 /** Remember where a file came from; CREDITS.md in the project folder is rewritten from the list. */
 export async function addCredits(projectId: string, items: Credit[]) {
@@ -158,8 +162,8 @@ export async function addCredits(projectId: string, items: Credit[]) {
     return xs.length ? [`## ${h}`, ...xs.map((c) => `- ${c.credit}${c.source ? `\n  Source: ${c.source}` : ""}`), ""] : [];
   };
   await writeFile(join(projectDir(projectId), "CREDITS.md"), ["# Credits", "",
-    ...group("voice", "Voice"), ...group("music", "Music"), ...group("image", "Pictures"), ...group("satellite", "Satellite and aerial imagery"),
-    "Paste the music and picture credits into the video description. CC BY and CC BY-SA require it.", ""].join("\n"));
+    ...group("voice", "Voice"), ...group("music", "Music"), ...group("image", "Pictures"), ...group("video", "Video footage"), ...group("satellite", "Satellite and aerial imagery"),
+    "Paste the music, picture and footage credits into the video description. CC BY and CC BY-SA require it.", ""].join("\n"));
   return all;
 }
 
@@ -180,6 +184,180 @@ export async function addFoundImage(projectId: string, f: Found, by?: string) {
   await intoProject(projectId, path, assetId, by);
   await addCredits(projectId, [{ assetId, kind: "image", title: f.title, author: f.author, licence: f.licence, source: f.page, credit: f.credit }]);
   return { assetId, title: f.title, credit: f.credit };
+}
+
+// ---- moving footage -----------------------------------------------------------------------------------
+// Archive film (Internet Archive's Prelinger collection, items with an explicit public domain or CC licence), Wikimedia
+// Commons video (PD, CC0, CC BY, CC BY-SA) and NASA video (public domain). ffmpeg reads only the few seconds it needs
+// (HTTP range requests), so a long film is never downloaded whole.
+
+export interface FoundVideo {
+  source: "archive" | "wikimedia" | "nasa"; title: string; url: string; page: string; licence: string; author: string; credit: string;
+  durationSec?: number; width?: number; height?: number; /** subjects or keywords, for matching a search */ about?: string;
+}
+
+/** A licence name from a Creative Commons URL (the Internet Archive's licenseurl); "" when it isn't one. */
+export function licenceFromUrl(u: string): string {
+  const m = String(u).match(/creativecommons\.org\/(licenses|publicdomain)\/([a-z-]+)(?:\/(\d(?:\.\d)?))?/i);
+  if (!m) return "";
+  const [, kind, name, v] = m;
+  if (kind.toLowerCase() === "publicdomain" || name.toLowerCase() === "publicdomain") return name.toLowerCase() === "zero" ? `CC0${v ? ` ${v}` : ""}` : "Public domain";
+  return `CC ${name.toUpperCase()}${v ? ` ${v}` : ""}`;
+}
+const seconds = (len: unknown) => String(len ?? "").split(":").reduce((a, x) => a * 60 + Number(x), 0) || undefined;
+const one = (v: unknown) => strip(String([v].flat()[0] ?? ""));
+
+export async function searchArchive(query: string, limit = 6): Promise<FoundVideo[]> {
+  const words = query.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2 && !/^(the|and|for|with|from)$/.test(w)).slice(0, 5);
+  if (!words.length) return [];
+  // every word must be in what the film is about (its title, subjects or description), not only somewhere in a review
+  const about = words.map((w) => `(title:${w} OR subject:${w} OR description:${w})`).join(" AND ");
+  const q = new URLSearchParams({ q: `collection:prelinger AND mediatype:movies AND licenseurl:* AND ${about}`, rows: String(limit * 2), output: "json" });
+  q.append("fl[]", "identifier");
+  const ids: string[] = ((await getJson(`https://archive.org/advancedsearch.php?${q}`)).response?.docs ?? []).map((d: any) => String(d.identifier)).filter((id: string) => /^[\w.-]+$/.test(id));
+  const out: FoundVideo[] = [];
+  for (const id of ids) {
+    if (out.length >= limit) break;
+    const j = await getJson(`https://archive.org/metadata/${id}`).catch(() => null);
+    const m = j?.metadata ?? {};
+    // the licence is read from the item's own record, not the search index, and must be a free one
+    const licence = licenceFromUrl(m.licenseurl ?? "");
+    if (!licence || !freeLicence(licence)) continue;
+    const f = (j.files ?? []).filter((x: any) => /\.(mp4|ogv)$/i.test(x.name) && Number(x.height ?? 0) >= 240)
+      .sort((a: any, b: any) => (/h\.264/i.test(b.format) ? 2 : /mpeg4/i.test(b.format) ? 1 : 0) - (/h\.264/i.test(a.format) ? 2 : /mpeg4/i.test(a.format) ? 1 : 0) || Number(b.height) - Number(a.height))[0];
+    if (!f) continue;
+    const title = one(m.title).slice(0, 120) || id, year = String(m.year ?? m.date ?? "").slice(0, 4), by = one(m.creator);
+    out.push({ source: "archive", title, url: `https://archive.org/download/${id}/${encodeURIComponent(f.name)}`, page: `https://archive.org/details/${id}`, licence, author: by || "Unknown",
+      durationSec: seconds(f.length), width: Number(f.width) || undefined, height: Number(f.height) || undefined, about: strip([m.subject].flat().filter(Boolean).join(" ")).slice(0, 300),
+      credit: `"${title}"${/^\d{4}$/.test(year) ? ` (${year})` : ""}${by ? ` by ${by}` : ""}, ${licence}, via Internet Archive (Prelinger Archives)` });
+  }
+  return out;
+}
+
+export async function searchWikimediaVideo(query: string, limit = 6): Promise<FoundVideo[]> {
+  const q = new URLSearchParams({
+    action: "query", format: "json", generator: "search", gsrsearch: `filetype:video ${query}`, gsrnamespace: "6", gsrlimit: String(Math.min(30, limit * 3)),
+    prop: "videoinfo", viprop: "url|size|mime|extmetadata|derivatives", viextmetadatafilter: "LicenseShortName|Artist|Categories",
+  });
+  const j = await getJson(`https://commons.wikimedia.org/w/api.php?${q}`);
+  const pages = Object.values(j.query?.pages ?? {}).sort((a: any, b: any) => (a.index ?? 0) - (b.index ?? 0)) as any[];
+  return pages.flatMap((p) => {
+    const i = p.videoinfo?.[0], m = i?.extmetadata ?? {};
+    const licence = strip(m.LicenseShortName?.value ?? "");
+    if (!i || !/^(video\/(webm|ogg)|application\/ogg)/.test(i.mime ?? "") || !freeLicence(licence) || !(i.duration >= 3) || !i.width) return [];
+    // a transcode up to 720p reads faster than the original
+    const d = (i.derivatives ?? []).filter((x: any) => /^video\/webm/.test(x.type) && x.height <= 720).sort((a: any, b: any) => b.height - a.height)[0];
+    const author = strip(m.Artist?.value ?? "") || "Unknown author";
+    const title = p.title.replace(/^File:/, "").replace(/\.[a-z0-9]+$/i, "");
+    return [{ source: "wikimedia" as const, title, url: d?.src ?? String(i.url).split("?")[0], page: i.descriptionurl, licence, author, durationSec: i.duration,
+      width: d?.width ?? i.width, height: d?.height ?? i.height, about: strip(m.Categories?.value ?? "").replace(/\|/g, " ").slice(0, 300),
+      credit: `"${title}" by ${author}, ${licence}, via Wikimedia Commons` }];
+  }).slice(0, limit);
+}
+
+export async function searchNasaVideo(query: string, limit = 6): Promise<FoundVideo[]> {
+  const j = await getJson(`https://images-api.nasa.gov/search?${new URLSearchParams({ q: query, media_type: "video", page_size: String(limit * 2) })}`);
+  const out: FoundVideo[] = [];
+  for (const it of j.collection?.items ?? []) {
+    if (out.length >= limit) break;
+    const d = it.data?.[0];
+    if (!d?.nasa_id || /©|copyright/i.test(`${d.description ?? ""} ${d.secondary_creator ?? ""} ${d.photographer ?? ""}`)) continue;
+    const id = encodeURIComponent(d.nasa_id);
+    const files: string[] = await getJson(`https://images-assets.nasa.gov/video/${id}/collection.json`).catch(() => []);
+    const file = ["~medium.mp4", "~small.mp4", "~mobile.mp4", "~orig.mp4"].map((s) => files.find((f) => String(f).endsWith(s))).find(Boolean);
+    if (!file) continue;
+    const title = strip(d.title ?? d.nasa_id).slice(0, 120);
+    out.push({ source: "nasa", title, url: encodeURI(decodeURI(file)).replace(/^http:/, "https:"), page: `https://images.nasa.gov/details/${id}`, licence: "Public domain (NASA)", author: `NASA${d.center ? ` ${d.center}` : ""}`,
+      about: (d.keywords ?? []).join(" ").slice(0, 300), credit: `"${title.slice(0, 80)}", NASA (public domain)` });
+  }
+  return out;
+}
+
+/** Footage made by a generative model is not archive footage: it never goes in a documentary. */
+export const generated = (f: Pick<FoundVideo, "title" | "about">) => /\b(sora|ai[- ]generated|generated (by|with) ai|artificial intelligence generated|midjourney|runway gen|veo ?\d|text[- ]to[- ]video|deepfake)\b/i.test(`${f.title} ${f.about ?? ""}`);
+const VIDEO_SEARCH = { archive: searchArchive, wikimedia: searchWikimediaVideo, nasa: searchNasaVideo };
+export type VideoSource = keyof typeof VIDEO_SEARCH;
+
+/** Search the video sources in order until enough turn up. A source that is down or blocked is skipped. */
+export async function findVideos(query: string, o: { sources?: VideoSource[]; limit?: number } = {}): Promise<{ results: FoundVideo[]; skipped: string[] }> {
+  const results: FoundVideo[] = [], skipped: string[] = [], limit = o.limit ?? 6;
+  for (const s of o.sources ?? ["archive", "wikimedia", "nasa"]) {
+    if (results.length >= limit) break;
+    try { results.push(...(await VIDEO_SEARCH[s](query, limit)).filter((f) => !generated(f))); } catch (e) { skipped.push(`${s}: ${e instanceof Error ? e.message : e}`); }
+  }
+  return { results: results.slice(0, limit), skipped };
+}
+
+/** The longest clip taken from one video, in seconds. */
+export const CLIP_SEC = 8;
+// some static ffmpeg builds ship without CA certificates and fail every HTTPS read: point them at the system bundle
+const CA = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"].find((f) => existsSync(f));
+const remote = (input: string) => (/^https?:/.test(input) ? ["-user_agent", UA, "-rw_timeout", "30000000", ...(CA ? ["-ca_file", CA] : [])] : []);
+const gray = async (file: string, t: number) => (await run("ffmpeg", ["-v", "error", "-ss", t.toFixed(2), "-i", file, "-vf", "scale=64:36,format=gray", "-frames:v", "1", "-f", "rawvideo", "-"], { encoding: "buffer", maxBuffer: 1 << 20 })).stdout as unknown as Buffer;
+const spread = (px: Buffer) => { const m = px.reduce((a, b) => a + b, 0) / px.length; return Math.sqrt(px.reduce((a, b) => a + (b - m) ** 2, 0) / px.length); };
+
+/**
+ * A short silent H.264 clip from a found video, scaled and cropped to the frame, cached by URL and size. The source must
+ * really be video; the clip must move and not be blank (old films open on title cards and leader), else a later window
+ * is tried. Windows are fixed shares of the film, so the same URL always gives the same clip.
+ */
+export async function fetchVideoClip(url: string, o: { width: number; height: number; seconds?: number }): Promise<{ path: string; durationSec: number }> {
+  const len = o.seconds ?? CLIP_SEC, W = o.width, H = o.height, dir = join(HOME, ".cache", "finders");
+  const key = createHash("sha1").update(`${url}|${W}x${H}|${len}`).digest("hex").slice(0, 16), out = join(dir, `${key}.mp4`);
+  if (existsSync(out)) return { path: out, durationSec: (await probe(out)).durationSec };
+  const input = net.media(url), polite = async () => { if (/^https?:/.test(input)) await pace(new URL(input).host); };
+  let info: any = null, err = "";
+  // a host that is rate-limiting us fails the read outright: back off and try again
+  for (let n = 0; n < 3 && !info; n++) {
+    if (n) await net.sleep(6000 * n);
+    await polite();
+    info = await run("ffprobe", ["-v", "error", ...remote(input), "-show_entries", "format=duration,format_name:stream=codec_type,width,height", "-of", "json", input], { timeout: 60_000 })
+      .then((r) => JSON.parse(r.stdout)).catch((e) => { err = String(e.stderr || e.message).trim().split("\n").at(-1)!.slice(0, 120); return null; });
+    if (!/^https?:/.test(input)) break;
+  }
+  if (!info) throw new Error(`could not read ${url} (${err})`);
+  const v = info?.streams?.find((s: any) => s.codec_type === "video"), dur = parseFloat(info?.format?.duration ?? "0");
+  if (!v?.width || !v?.height || !(dur >= 2) || /image2|_pipe|gif|png|jpeg/.test(info.format?.format_name ?? "")) throw new Error(`not a video we can read: ${url}`);
+  await mkdir(dir, { recursive: true });
+  const why: string[] = [];
+  // WebM/Ogg transcodes often have no seek index: a remote seek lands between keyframes and decodes garbage. Those are
+  // read from the start and cut on the output instead, so their windows stay within the first three minutes (at 480p, about 20 MB read at most)
+  const fromStart = /\.(webm|ogv|ogg)$/i.test(new URL(url).pathname);
+  const span = fromStart ? Math.min(dur, 180) : dur;
+  for (const at of [...new Set([0.3, 0.55, 0.15, 0.75].map((f) => +Math.max(0, Math.min(span * f, dur - len)).toFixed(2)))]) {
+    const d = Math.min(len, dur - at), tmp = join(dir, `${key}.${randomUUID().slice(0, 6)}.tmp.mp4`);
+    const cut = () => run("ffmpeg", ["-v", "error", "-y", ...remote(input), ...(fromStart ? ["-i", input, "-ss", String(at)] : ["-ss", String(at), "-i", input]), "-t", d.toFixed(2), "-an", "-sn", "-dn",
+      "-vf", `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=30`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+      "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-fs", String(80 << 20), tmp], { timeout: 180_000 });
+    await polite();
+    try {
+      // ffmpeg's range requests can trip a host's rate limit mid-read: wait and read the window once more
+      await cut().catch(async (e) => { if (!/429|Too Many|503|Input\/output|Server returned/i.test(String(e.stderr ?? e.message))) throw e; await net.sleep(15000); await polite(); return cut(); });
+      const p = await probe(tmp);
+      if (!p.hasVideo || p.durationSec < d - 0.6) { why.push(`${at}s: cut short`); continue; }
+      const [a, b] = await Promise.all([gray(tmp, p.durationSec * 0.2), gray(tmp, p.durationSec * 0.8)]);
+      if (spread(a) < 6 || spread(b) < 6) { why.push(`${at}s: blank`); continue; }
+      if (a.reduce((s, x, i) => s + Math.abs(x - b[i]), 0) / a.length < 2.5) { why.push(`${at}s: does not move`); continue; }
+      await rename(tmp, out);
+      return { path: out, durationSec: p.durationSec };
+    } catch (e: any) { why.push(`${at}s: ${String(e?.stderr || e?.message || e).trim().split("\n").at(-1)!.slice(0, 120)}`); }
+    finally { await rm(tmp, { force: true }); }
+  }
+  throw new Error(`no usable footage in ${url} (${why.join("; ")})`);
+}
+
+const VIDEO_HOST = /^https:\/\/(upload\.wikimedia\.org|images-assets\.nasa\.gov|archive\.org|[a-z0-9-]+\.us\.archive\.org)\//;
+
+/** Put a found video into the project as a short silent clip cut to the project's shape, credited. Free licences and the sources' own hosts only. */
+export async function addFoundVideo(projectId: string, f: Omit<FoundVideo, "about">, by?: string) {
+  if (!VIDEO_HOST.test(f.url)) throw new Error("that URL is not from the Internet Archive, Wikimedia Commons or NASA");
+  if (!freeLicence(f.licence)) throw new Error(`"${f.licence}" is not a licence we can use (public domain, CC0, CC BY or CC BY-SA)`);
+  const { width, height } = (await load(projectId)).config;
+  const clip = await fetchVideoClip(f.url, { width, height });
+  const assetId = assetSlug(f.title, "vid");
+  await intoProject(projectId, clip.path, assetId, by);
+  await addCredits(projectId, [{ assetId, kind: "video", title: f.title, author: f.author, licence: f.licence, source: f.page, credit: f.credit }]);
+  return { assetId, title: f.title, credit: f.credit, durationSec: +clip.durationSec.toFixed(2) };
 }
 
 // ---- satellite plates ---------------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -80,4 +81,80 @@ test("music: a curated CC BY bed per mood, with the full credit line", () => {
   for (const m of find.MUSIC_MOODS) assert.ok(find.MUSIC.some((x) => x.mood === m), m);
   assert.equal(find.musicUrl("Ossuary 1 - A Beginning"), "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Ossuary%201%20-%20A%20Beginning.mp3");
   assert.match(find.musicCredit("Dark Fog"), /^"Dark Fog" Kevin MacLeod \(incompetech\.com\)\. Licensed under Creative Commons: By Attribution 4\.0/);
+});
+
+// ---- moving footage ------------------------------------------------------------------------------------
+
+test("video licences: Internet Archive licence URLs read as names; NC and ND never pass", () => {
+  const cases: [string, string, boolean][] = [
+    ["http://creativecommons.org/licenses/publicdomain/", "Public domain", true], ["https://creativecommons.org/publicdomain/mark/1.0/", "Public domain", true],
+    ["http://creativecommons.org/publicdomain/zero/1.0/", "CC0 1.0", true], ["http://creativecommons.org/licenses/by/3.0/", "CC BY 3.0", true],
+    ["https://creativecommons.org/licenses/by-sa/4.0/", "CC BY-SA 4.0", true], ["http://creativecommons.org/licenses/by-nc/3.0/", "CC BY-NC 3.0", false],
+    ["http://creativecommons.org/licenses/by-nd/2.0/", "CC BY-ND 2.0", false], ["", "", false], ["https://example.com/all-rights-reserved", "", false],
+  ];
+  for (const [url, name, ok] of cases) { assert.equal(find.licenceFromUrl(url), name, url); assert.equal(!!name && find.freeLicence(name), ok, url); }
+  assert.ok(find.generated({ title: "OpenAI Sora in action gold rush" }) && find.generated({ title: "Gold", about: "AI-generated videos" }), "generated footage is refused");
+  assert.ok(!find.generated({ title: "Gold panning 1920", about: "Videos of mining" }));
+});
+
+test("video search: Prelinger items need a free licence on their own record; Commons picks a 720p transcode; NASA a medium MP4", async () => {
+  const seen: string[] = [];
+  find.net.sleep = async () => {};
+  const item = (licenseurl: string | undefined, title: string) => ({ metadata: { title, creator: "Jam Handy", year: "1948", subject: ["Banking", "Money"], ...(licenseurl ? { licenseurl } : {}) },
+    files: [{ name: `${title}_512kb.mp4`, format: "512Kb MPEG4", height: "240", width: "320", length: "600.5" }, { name: `${title}.mp4`, format: "h.264", height: "480", width: "640", length: "10:00.5" }, { name: `${title}.ogv`, format: "Ogg Video", height: "304" }] });
+  find.net.fetch = async (u: string) => {
+    seen.push(u);
+    if (u.includes("advancedsearch")) return json({ response: { docs: [{ identifier: "free1" }, { identifier: "nc1" }, { identifier: "none1" }, { identifier: "bad id/../x" }] } });
+    if (u.endsWith("/metadata/free1")) return json(item("http://creativecommons.org/licenses/publicdomain/", "Your Bank"));
+    if (u.endsWith("/metadata/nc1")) return json(item("http://creativecommons.org/licenses/by-nc/3.0/", "Not free"));
+    if (u.endsWith("/metadata/none1")) return json(item(undefined, "Unmarked"));
+    if (u.startsWith("https://commons.wikimedia.org/")) return json({ query: { pages: {
+      1: { title: "File:Gold panning 1920.webm", index: 1, videoinfo: [{ mime: "video/webm", width: 1920, height: 1080, duration: 42.5, url: "https://upload.wikimedia.org/a/Gold.webm?utm_source=x", descriptionurl: "https://commons.wikimedia.org/wiki/File:Gold.webm",
+        extmetadata: { LicenseShortName: { value: "CC BY-SA 4.0" }, Artist: { value: "<a>Jane Doe</a>" } },
+        derivatives: [{ src: "https://upload.wikimedia.org/t/Gold.webm.480p.vp9.webm", type: "video/webm; codecs=\"vp9\"", width: 854, height: 480 }, { src: "https://upload.wikimedia.org/t/Gold.webm.720p.vp9.webm", type: "video/webm; codecs=\"vp9\"", width: 1280, height: 720 }, { src: "https://upload.wikimedia.org/t/Gold.webm.1080p.vp9.webm", type: "video/webm", width: 1920, height: 1080 }] }] },
+      2: { title: "File:Clip.webm", index: 2, videoinfo: [{ mime: "video/webm", width: 640, height: 360, duration: 30, url: "https://upload.wikimedia.org/a/Clip.webm", extmetadata: { LicenseShortName: { value: "CC BY-NC 2.0" } } }] } } } });
+    if (u.startsWith("https://images-api.nasa.gov/")) return json({ collection: { items: [{ data: [{ nasa_id: "launch 1", title: "Launch", center: "KSC" }] }, { data: [{ nasa_id: "x2", title: "Other", description: "© ESA" }] }] } });
+    if (u === "https://images-assets.nasa.gov/video/launch%201/collection.json") return json(["http://images-assets.nasa.gov/video/launch%201/launch%201~orig.mp4", "http://images-assets.nasa.gov/video/launch%201/launch%201~medium.mp4"]);
+    return new Response("nope", { status: 404 });
+  };
+  const ia = await find.searchArchive("bank, money!");
+  assert.deepEqual(ia.map((x) => [x.title, x.licence, x.url, x.durationSec, x.height]), [["Your Bank", "Public domain", "https://archive.org/download/free1/Your%20Bank.mp4", 600.5, 480]]);
+  assert.equal(ia[0].credit, `"Your Bank" (1948) by Jam Handy, Public domain, via Internet Archive (Prelinger Archives)`);
+  assert.match(seen[0], /collection%3Aprelinger.+licenseurl%3A\*.+%28title%3Abank\+OR\+subject%3Abank\+OR\+description%3Abank%29\+AND\+%28title%3Amoney/);
+  assert.ok(!seen.some((u) => u.includes("bad id")), "identifiers are checked before they go in a URL");
+  const wm = await find.searchWikimediaVideo("gold panning");
+  assert.deepEqual(wm.map((x) => [x.title, x.url, x.width, x.durationSec]), [["Gold panning 1920", "https://upload.wikimedia.org/t/Gold.webm.720p.vp9.webm", 1280, 42.5]]);
+  assert.equal(wm[0].credit, `"Gold panning 1920" by Jane Doe, CC BY-SA 4.0, via Wikimedia Commons`);
+  const nasa = await find.searchNasaVideo("launch");
+  assert.deepEqual(nasa.map((x) => [x.url, x.licence]), [["https://images-assets.nasa.gov/video/launch%201/launch%201~medium.mp4", "Public domain (NASA)"]]);
+  assert.equal((await find.findVideos("bank", { limit: 2 })).results.length, 2);
+});
+
+test("a found video becomes a short, silent, moving, credited clip in the frame's shape; stills and wrong hosts are refused", { timeout: 120_000 }, async () => {
+  const ops = await import("./ops.ts");
+  const { probe } = await import("@editor/ingest");
+  const dir = mkdtempSync(join(tmpdir(), "edigator-vid-"));
+  const moving = join(dir, "moving.mp4"), still = join(dir, "still.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=25", "-f", "lavfi", "-i", "sine", "-t", "20", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", moving]);
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "smptebars=size=640x480:rate=25", "-t", "20", "-c:v", "libx264", "-pix_fmt", "yuv420p", still]);
+  await ops.createProject({ projectId: "vid-test" });
+  let reads = 0;
+  find.net.sleep = async () => {};
+  find.net.media = (u: string) => { reads++; return u.includes("still") ? still : moving; };
+  const f = { source: "archive" as const, title: "Your Bank", url: "https://archive.org/download/free1/Your%20Bank.mp4", page: "https://archive.org/details/free1", licence: "Public domain", author: "Jam Handy", credit: `"Your Bank" (1948) by Jam Handy, Public domain, via Internet Archive (Prelinger Archives)` };
+  await assert.rejects(find.addFoundVideo("vid-test", { ...f, url: "https://example.com/x.mp4" }), /not from the Internet Archive/);
+  await assert.rejects(find.addFoundVideo("vid-test", { ...f, licence: "CC BY-NC 4.0" }), /not a licence we can use/);
+  await assert.rejects(find.addFoundVideo("vid-test", { ...f, url: "https://archive.org/download/s/still.mp4" }), /does not move/);
+  const r = await find.addFoundVideo("vid-test", f);
+  assert.match(r.assetId, /^vid-your-bank-/);
+  const a = (await ops.getProject("vid-test")).assets[r.assetId];
+  assert.equal(a.kind, "video");
+  const p = await probe(a.path);
+  assert.deepEqual([p.width, p.height, p.hasAudio], [1920, 1080, false]);
+  assert.ok(Math.abs(p.durationSec - find.CLIP_SEC) < 0.2, `${p.durationSec}s`);
+  assert.match(readFileSync(join(process.env.EDIGATOR_HOME!, "vid-test", "CREDITS.md"), "utf8"), /## Video footage\n- "Your Bank" \(1948\) by Jam Handy, Public domain, via Internet Archive \(Prelinger Archives\)\n  Source: https:\/\/archive\.org\/details\/free1/);
+  const n = reads;
+  await find.fetchVideoClip(f.url, { width: 1920, height: 1080 });
+  assert.equal(reads, n, "the second time comes from the cache");
+  find.net.media = (u: string) => u;
 });

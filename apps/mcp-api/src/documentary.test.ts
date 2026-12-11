@@ -221,3 +221,46 @@ test("an agent's own beat plan is followed, with the heuristic filling the gaps"
   assert.equal(p.tracks.animation.find((c) => c.cartridgeId === "doc-counter")!.props!.label, "TROY OUNCES");
   assert.equal(p.tracks.audio.filter((c) => c.role === "music").length, 0);
 });
+
+test("b-roll: a picture beat plays a credited archive film clip, graded in the evidence frame; with no film left, a still", { timeout: 240_000 }, async () => {
+  const jpg = stubFile("jpg", join(home, "stub2.jpg")), film = join(home, "film.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=25", "-t", "30", "-c:v", "libx264", "-pix_fmt", "yuv420p", film]);
+  find.net.sleep = async () => {};
+  find.net.media = () => film;
+  find.net.fetch = async (u: string) => {
+    const j = (v: unknown) => new Response(JSON.stringify(v));
+    if (u.includes("archive.org/advancedsearch")) return j({ response: { docs: [{ identifier: "goldfilm" }] } });
+    if (u.endsWith("/metadata/goldfilm")) return j({ metadata: { title: "Gold Mining in California", year: "1949", creator: "Unknown", subject: "gold; mining", licenseurl: "http://creativecommons.org/licenses/publicdomain/" },
+      files: [{ name: "goldfilm.mp4", format: "h.264", width: "640", height: "480", length: "600" }] });
+    if (u.startsWith("https://commons.wikimedia.org/")) return j(u.includes("filetype%3Avideo") ? { query: { pages: {} } } : { query: { pages: { 1: { title: "File:Bank vault 1930.jpg", index: 1, imageinfo: [{ mime: "image/jpeg", width: 2400, height: 1600, thumburl: "https://upload.wikimedia.org/b/1.jpg", descriptionurl: "https://commons.wikimedia.org/wiki/File:B", extmetadata: { LicenseShortName: { value: "Public domain" } } }] } } } });
+    if (u.startsWith("https://upload.wikimedia.org/")) return new Response(jpg);
+    if (u.startsWith("https://images-api.nasa.gov/")) return j({ collection: { items: [] } });
+    return new Response("not found", { status: 404 });
+  };
+  const a = doc.DocArgs.parse({ title: "Gold", music: "none", endCard: false, broll: "video", beats: [
+    { text: "Miners rushed west for gold.", imageQuery: "gold mining" },
+    { text: "The banks followed them into the hills.", imageQuery: "bank vault" },
+  ] });
+  await ops.createProject(doc.docProjectArgs("broll-test", a));
+  const r = await doc.makeDocumentary("broll-test", a, { selfCheck: false });
+  find.net.media = (u: string) => u;
+  const shots = (await ops.getProject("broll-test")).tracks.animation;
+  assert.deepEqual(shots.map((s) => s.cartridgeId), ["doc-evidence", "doc-evidence"], "the photo scene becomes the evidence frame for footage");
+  assert.match(String(shots[0].props!.assetId), /^vid-gold-mining-in-california-/);
+  assert.equal(shots[0].props!.tag, "FILM · PRELINGER ARCHIVES");
+  assert.equal(shots[0].props!.layout, "full");
+  assert.match(String(shots[1].props!.assetId), /^img-bank-vault-1930-/, "the same film is not used twice: the next beat falls back to a still");
+  assert.equal(r.check.errors.length, 0, r.check.errors.join("\n"));
+  const html = readFileSync(join(home, "broll-test", "hf", "compositions", "doc-01.html"), "utf8");
+  assert.match(html, /<div id="[\w-]+-img"><video id="[\w-]+-vid" class="clip" src="assets\/vid-[\w-]+\.mp4" data-start="0" data-duration="[\d.]+" muted playsinline><\/video><\/div>/);
+  assert.match(html, /-img \{[^}]*grayscale\(1\)/, "the look's grade applies to the footage");
+  assert.match(readFileSync(r.credits, "utf8"), /## Video footage\n- "Gold Mining in California" \(1949\) by Unknown, Public domain, via Internet Archive \(Prelinger Archives\)/);
+  // stills only: no video search at all
+  const b = doc.DocArgs.parse({ ...a, broll: "stills" });
+  await ops.createProject(doc.docProjectArgs("stills-test", b));
+  let searched = false;
+  const was = find.net.fetch;
+  find.net.fetch = async (u: string, i?: RequestInit) => { if (u.includes("archive.org") || u.includes("filetype%3Avideo")) searched = true; return was(u, i); };
+  await doc.makeDocumentary("stills-test", b, { selfCheck: false });
+  assert.equal(searched, false);
+});

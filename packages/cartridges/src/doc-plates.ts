@@ -116,7 +116,7 @@ export function placeMark(m: { x: number; y: number; r: number }, photo: Box, co
 
 const docEvidence = {
   id: "doc-evidence", title: "Documentary: archive photo as evidence",
-  description: "An archive photograph with one red ring drawn on it, a source tag, a timestamp and one finding in large type. panel: greyscale photo beside the text; full: the photo fills the frame with the text over a dark side; cutout: a colour print with a white border on the page colour (light looks). The ring is kept clear of the text.",
+  description: "An archive photograph (or a silent video clip: give a video asset id) with one red ring drawn on it, a source tag, a timestamp and one finding in large type. panel: greyscale photo beside the text; full: the photo fills the frame with the text over a dark side; cutout: a colour print with a white border on the page colour (light looks). The ring is kept clear of the text.",
   props: z.object({
     assetId: z.string().default(""), tag: z.string().max(48).default("PHOTO · LIBRARY OF CONGRESS"), stamp: z.string().max(40).default(""),
     heading: z.string().max(70).default("The finding"), sub: z.string().max(110).default(""),
@@ -128,6 +128,9 @@ const docEvidence = {
     const k = kit(ctx, cut ? "var(--color-bg, #efe8da)" : "#0b0c0e"), { s, px, d } = k;
     const left = p.side === "left", tall = k.H > k.W;
     const src = p.assetId ? esc(ctx.assetSrc(p.assetId)) : "";
+    // footage plays inside a wrapper: the camera moves and the grade go on the wrapper, never on the timed <video>
+    const media = !src ? "" : /\.(mp4|webm|mov|m4v)$/i.test(src)
+      ? `<div id="${s}-img"><video id="${s}-vid" class="clip" src="${src}" data-start="0" data-duration="${d}" muted playsinline></video></div>` : `<img id="${s}-img" src="${src}" alt="">`;
     const { photo, col } = evidenceBoxes(p.layout, left, tall);
     const m = placeMark({ x: p.markX, y: p.markY, r: p.markR }, photo, col, k.W, k.H);
     const pct = (v: number) => `${r2(v * 100)}%`;
@@ -139,6 +142,7 @@ const docEvidence = {
 #${s}-photo { position: absolute; left: ${pct(photo.x)}; top: ${pct(photo.y)}; width: ${pct(photo.w)}; height: ${pct(photo.h)}; box-sizing: border-box; background: ${cut ? "#fbfaf6" : "#141619"}; ${full ? "" : cut ? `box-shadow: 0 ${px(18)} ${px(44)} rgba(0,0,0,0.3); transform: rotate(${left ? -1.6 : 1.6}deg);` : "border: 1px solid #2e3238;"} }
 #${s}-pin { position: absolute; inset: ${cut ? px(16) : "0"}; overflow: hidden; }
 #${s}-img { position: absolute; inset: -4%; width: 108%; height: 108%; object-fit: cover; filter: ${cut ? "saturate(1.05) contrast(1.06)" : "grayscale(1) contrast(1.22) brightness(0.94)"}; }
+#${s}-vid { width: 100%; height: 100%; object-fit: cover; display: block; }
 #${s}-mk { position: absolute; inset: 0; width: 100%; height: 100%; }
 #${s}-tag { position: absolute; ${tall ? "left: 7%; top: 12%" : `${left ? "left" : "right"}: ${full ? 6 : 4.5}%; top: ${full ? 7 : 5.6}%`}; z-index: 2; font-family: ${mono}; font-size: ${px(28)}; letter-spacing: 0.08em; color: ${fg}; display: flex; align-items: center; gap: ${px(14)}; ${full ? `text-shadow: 0 0 ${px(10)} #000;` : ""} }
 #${s}-tag i { width: ${px(12)}; height: ${px(24)}; background: ${red}; display: block; }
@@ -147,7 +151,7 @@ const docEvidence = {
 #${s}-hd { font-size: ${px(tall ? 84 : full ? 96 : 76)}; font-weight: ${cut ? 800 : 700}; line-height: 1.06; letter-spacing: -0.01em; overflow-wrap: break-word; }
 #${s}-sb { font-size: ${px(34)}; line-height: 1.3; color: ${cut ? "color-mix(in srgb, var(--color-fg, #1d1b18) 72%, transparent)" : "#a2a7ae"}; }
 #${s}-fl { position: absolute; inset: 0; background: #fff; opacity: 0; }`,
-      body: `<div id="${s}-photo"><div id="${s}-pin">${src ? `<img id="${s}-img" src="${src}" alt="">` : ""}${full ? `<div id="${s}-dim"></div>` : ""}
+      body: `<div id="${s}-photo"><div id="${s}-pin">${media}${full ? `<div id="${s}-dim"></div>` : ""}
 ${p.mark ? `<svg id="${s}-mk" viewBox="0 0 1000 1000" preserveAspectRatio="none"><ellipse id="${s}-ring" cx="${Math.round(m.x * 1000)}" cy="${Math.round(m.y * 1000)}" rx="${Math.round(m.ry * 1000)}" ry="${Math.round(m.rx * 1000)}" pathLength="1" stroke-dasharray="1" fill="none" stroke="${red}" stroke-width="5" vector-effect="non-scaling-stroke" transform="rotate(-90 ${Math.round(m.x * 1000)} ${Math.round(m.y * 1000)})"/></svg>` : ""}</div></div>
 <p id="${s}-tag"><i></i>${esc(p.tag)}</p>
 <div id="${s}-col">${p.stamp ? `<p id="${s}-st">${esc(p.stamp)}</p>` : ""}<h2 id="${s}-hd">${esc(p.heading)}</h2>${p.sub ? `<p id="${s}-sb">${esc(p.sub)}</p>` : ""}</div><div id="${s}-fl"></div>`,
