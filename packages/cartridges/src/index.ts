@@ -8,6 +8,7 @@ import { YOUTUBE_GRAPHICS } from "./youtube.ts";
 import { UI_AD } from "./ui-ad.ts";
 import { DOC_KIT } from "./doc-kit.ts";
 import { DOC_PLATES } from "./doc-plates.ts";
+import { DOC_CINEMA } from "./doc-cinema.ts";
 import type { Ctx } from "./util.ts";
 import { ART_STYLES } from "./art-styles.ts";
 
@@ -15,6 +16,7 @@ export * from "./art-styles.ts";
 export * from "./video-types.ts";
 export { GRAPHICS_FONTS, LOOKS, MOTIONS, isGraphic } from "./youtube.ts";
 export { evidenceBoxes, placeMark } from "./doc-plates.ts";
+export { crowdLit } from "./doc-cinema.ts";
 
 export type { Ctx } from "./util.ts";
 
@@ -28,7 +30,7 @@ export interface Cartridge {
 }
 
 export const CARTRIDGES: Record<string, Cartridge> = Object.fromEntries(
-  [titleCard, lowerThird, smartScreen, voxHighlight, voxChart, voxTimeline, stickman2d, stickman3d, ...YOUTUBE_GRAPHICS, ...UI_AD, ...DOC_KIT, ...DOC_PLATES].map((c) => [c.id, c as Cartridge]),
+  [titleCard, lowerThird, smartScreen, voxHighlight, voxChart, voxTimeline, stickman2d, stickman3d, ...YOUTUBE_GRAPHICS, ...UI_AD, ...DOC_KIT, ...DOC_PLATES, ...DOC_CINEMA].map((c) => [c.id, c as Cartridge]),
 );
 
 /** Validate props and render the scene file. Throws a readable error for bad props. */

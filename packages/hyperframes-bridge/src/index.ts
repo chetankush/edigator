@@ -135,6 +135,8 @@ export async function writeProject(input: unknown, dir: string): Promise<Project
   const zoomed = (c: (typeof p.tracks.video)[number], media: string) => {
     if (!c.zoom || c.zoom.scale === 1) return media;
     const { scale, x, y, move } = c.zoom;
+    // push: punched in from the first frame and still creeping closer (the camera never stops)
+    if (move === "push") push.push(`tl.fromTo("#${c.id}_zoom", { scale: ${scale} }, { scale: ${+(scale * 1.045).toFixed(3)}, duration: ${s(c.durationFrames)}, ease: "none", immediateRender: false }, ${s(c.startFrame)});`);
     if (move === "slow") push.push(`tl.fromTo("#${c.id}_zoom", { scale: 1 }, { scale: ${scale}, duration: ${s(c.durationFrames)}, ease: "none", immediateRender: false }, ${s(c.startFrame)});`);
     return `<div id="${c.id}_zoom" data-layout-allow-overflow style="${fill};z-index:1;transform-origin:${+(x * 100).toFixed(2)}% ${+(y * 100).toFixed(2)}%${move === "hold" ? `;transform:scale(${scale})` : ""}">${media}</div>`;
   };

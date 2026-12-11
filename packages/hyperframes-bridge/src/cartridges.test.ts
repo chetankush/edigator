@@ -23,6 +23,16 @@ const shots: [string, object][] = [
   ["ui-bubbles", { center: "Edigator" }],
   ["ui-blocks", {}],
   ["stickman-3d", { poses: [{ at: 0, pose: "stand" }, { at: 1, pose: "cheer" }], orbitDegrees: 30 }],
+  // the cinematic documentary shots
+  ["doc-title", { title: "The Printing Press", subtitle: "Mainz", kicker: "CHAPTER I" }],
+  ["doc-graph", { title: "Books printed", points: [[1450, 0.1], [1500, 20], [1550, 150]], callouts: [{ x: 1500, label: "Twenty million", sub: "by 1500" }] }],
+  ["doc-rail", { items: [{ year: "1440", title: "The press" }, { year: "1455", title: "The Bible" }, { year: "1517", title: "95 Theses" }], focus: 1 }],
+  ["doc-crowd", { count: 1, total: 5, label: "people could read" }],
+  ["doc-versus", { a: { name: "Scribe" }, b: { name: "Press" }, rows: [{ label: "Pages a day", a: 4, b: 3600 }] }],
+  ["doc-headline", { headline: "Printing press spreads across Europe", circle: "press", date: "1500" }],
+  ["doc-photo", { assetId: "shot", caption: "A print shop", sub: "Mainz" }],
+  ["doc-object", { assetId: "shot", name: "The press", labels: [{ x: 0.3, y: 0.4, title: "Platen" }, { x: 0.7, y: 0.6, title: "Bed" }] }],
+  ["doc-route", { assetId: "shot", stops: [{ x: 0.2, y: 0.3, label: "Mainz" }, { x: 0.7, y: 0.6, label: "Venice" }] }],
 ];
 
 test("every cartridge passes the HyperFrames check, with captions on", { timeout: 600_000 }, async () => {

@@ -216,6 +216,18 @@ export async function addSatellitePlates(projectId: string, a: { lat: number; lo
   return { plates: out, dropped };
 }
 
+/** One NASA Blue Marble plate of a lon/lat box (the map under a traced route), credited. */
+export async function addMapPlate(projectId: string, a: { west: number; south: number; east: number; north: number; width?: number; height?: number; name?: string }, by?: string) {
+  const w = a.width ?? 1920, h = a.height ?? 1080, box = [a.west, a.south, a.east, a.north].map((v) => +v.toFixed(5));
+  const url = `https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&LAYERS=BlueMarble_NextGeneration&STYLES=&FORMAT=image/jpeg&SRS=EPSG:4326&BBOX=${box.join(",")}&WIDTH=${w}&HEIGHT=${h}`;
+  const path = await fetchVerified(url, "image");
+  if ((await imageStats(path)).std < 6) throw new Error("the map came back blank");
+  const assetId = assetSlug(`${a.name ?? "route"}-map`, "map");
+  await intoProject(projectId, path, assetId, by);
+  await addCredits(projectId, [{ assetId, kind: "satellite", title: `Map: ${a.name ?? "route"}`, author: "NASA", licence: "Public domain", source: url.split("?")[0], credit: "Imagery: NASA Blue Marble Next Generation, via NASA GIBS (public domain)" }]);
+  return { assetId };
+}
+
 // ---- music ---------------------------------------------------------------------------------------------
 
 export const MUSIC_MOODS = ["dark", "tense", "news", "reflective", "light"] as const;

@@ -299,7 +299,7 @@ export function camera(p: ProjectManifest): number {
   let close = false, zooms = 0, last = -Infinity;
   for (const c of [...p.tracks.video].sort((a, b) => a.startFrame - b.startFrame)) {
     if (c.startFrame - last >= 1.2 * p.config.fps) { close = !close; last = c.startFrame; }
-    if (!close && !c.zoom) { c.zoom = { scale: 1.12, x: 0.5, y: 0.38, move: "hold" }; zooms++; }
+    if (!close && !c.zoom) { c.zoom = { scale: 1.12, x: 0.5, y: 0.38, move: "push" }; zooms++; }
   }
   return zooms;
 }
