@@ -127,7 +127,8 @@ export async function writeProject(input: unknown, dir: string): Promise<Project
     const [src, have] = await Promise.all([stat(a.path), stat(dest).catch(() => null)]);
     if (!have || have.size !== src.size || have.mtimeMs < src.mtimeMs) await copyFile(a.path, dest);
   }
-  for (const v of vendors) await copyFile(VENDOR_FILES[v], join(dir, "assets", "vendor", `${v}.min.js`));
+  // gsap ships with every film (no CDN), so renders work offline and never depend on a third-party host
+  for (const v of ["gsap", ...vendors]) await copyFile(VENDOR_FILES[v], join(dir, "assets", "vendor", `${v}.min.js`));
 
   const fill = `position:absolute;left:0;top:0;width:${width}px;height:${height}px`;
   const push: string[] = []; // slow punch-ins, on the film's own timeline
@@ -183,7 +184,7 @@ export async function writeProject(input: unknown, dir: string): Promise<Project
 <html>
 <head>
 <meta charset="utf-8">
-<script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+<script src="assets/vendor/gsap.min.js"></script>
 ${vendors.map((v) => `<script src="assets/vendor/${v}.min.js"></script>`).join("\n")}
 <style>${stylePackCss(stylePackOf(p))} html, body { margin: 0; background: var(--color-bg, #000); }</style>
 </head>

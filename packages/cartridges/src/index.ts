@@ -55,6 +55,7 @@ export function cartridgeCatalog() {
 /** Absolute path of a vendored browser library a cartridge needs (three's "exports" hides its classic build). */
 export const VENDOR_FILES: Record<string, string> = {
   three: fileURLToPath(new URL("../node_modules/three/build/three.min.js", import.meta.url)),
+  gsap: fileURLToPath(new URL("../node_modules/gsap/dist/gsap.min.js", import.meta.url)),
 };
 
 // ---- Combo Builder presets -------------------------------------------------
