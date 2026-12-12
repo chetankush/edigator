@@ -193,7 +193,7 @@ export async function addFoundImage(projectId: string, f: Found, by?: string) {
 
 export interface FoundVideo {
   source: "archive" | "wikimedia" | "nasa"; title: string; url: string; page: string; licence: string; author: string; credit: string;
-  durationSec?: number; width?: number; height?: number; /** subjects or keywords, for matching a search */ about?: string;
+  durationSec?: number; width?: number; height?: number; /** subjects, keywords or categories */ about?: string; /** what the source says it shows */ description?: string; /** when it was filmed, if the source says */ year?: number;
 }
 
 /** A licence name from a Creative Commons URL (the Internet Archive's licenseurl); "" when it isn't one. */
@@ -204,6 +204,43 @@ export function licenceFromUrl(u: string): string {
   if (kind.toLowerCase() === "publicdomain" || name.toLowerCase() === "publicdomain") return name.toLowerCase() === "zero" ? `CC0${v ? ` ${v}` : ""}` : "Public domain";
   return `CC ${name.toUpperCase()}${v ? ` ${v}` : ""}`;
 }
+const yearOf = (s: unknown) => { const y = Number(String(s ?? "").match(/\b(1[89]\d\d|20\d\d)\b/)?.[1]); return y || undefined; };
+
+// word stems for matching footage to a beat: "miners" and "mining" both give "min", "banks" and "banking" give "bank"
+const NOT_A_SUBJECT = new Set("about after again also because before being between could during every first from have into made many more most much only other over some such than that their them then there these they this those through under very were what when where which while with would your year years people time times hundred thousand million billion trillion twenty thirty forty fifty sixty seventy eighty ninety dollar dollars".split(" "));
+const subjectWords = (s: string) => s.toLowerCase().replace(/[^a-z ]+/g, " ").split(/\s+/).filter((w) => w.length >= 4 && !NOT_A_SUBJECT.has(w));
+const stem = (w: string) => w.replace(/(ings|ing|ers|er|ed|es|s)$/, "").slice(0, 7);
+const stems = (s: string) => [...new Set(subjectWords(s).map(stem).filter((w) => w.length >= 3))];
+
+/**
+ * Short searches for a beat's footage: the topic word the script leans on most ("gold" in a Gold Rush film) with each of
+ * the beat's two longest own words ("gold miners", "gold shovel"), then the topic itself. Long searches find nothing.
+ */
+export function footageQueries(topic: string, beat: string, script: string): string[] {
+  const all = subjectWords(script).map(stem), tw = [...new Set(subjectWords(topic))];
+  const key = tw.map((w) => [w, all.filter((x) => x === stem(w)).length] as const).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const bw = [...new Set(subjectWords(beat))].filter((w) => !tw.some((t) => stem(t) === stem(w))).sort((a, b) => b.length - a.length).slice(0, 2);
+  return [...new Set([...(key ? bw.map((w) => `${key} ${w}`) : []), topic])];
+}
+
+/**
+ * Is this footage clearly about this beat? It must name the film's topic (title, subjects or description) and something
+ * the beat itself says in its title or subjects (a long description mentions everything), it must not be fiction, and
+ * for a historical beat (dates before 1960) it must be dated and old: modern colour video of a river is not the Gold Rush.
+ * null means it fits; otherwise the reason it doesn't. Unsure means no: the beat keeps its still.
+ */
+export function footageFit(f: Pick<FoundVideo, "title" | "about" | "description" | "year">, o: { topic: string; beat: string; years?: number[] }): string | null {
+  const tags = `${f.title} ${f.about ?? ""}`;
+  if (generated(f) || /cartoon|animated|animation/i.test(tags)) return "generated or animated";
+  if (/\b(feature films?|trailers?|comed(y|ies)|dramas?|musicals?|fiction|westerns?|actors?|actress(es)?)\b/i.test(tags)) return "fiction";
+  const topic = stems(o.topic), beat = stems(o.beat).filter((w) => !topic.includes(w)), named = new Set(stems(tags));
+  if (!topic.some((w) => named.has(w) || stems(f.description ?? "").includes(w))) return "not about the film's topic";
+  if (!beat.some((w) => named.has(w))) return "not about this beat";
+  const latest = o.years?.length ? Math.max(...o.years) : 0;
+  if (latest && latest < 1960 && !(f.year && f.year <= Math.max(1965, latest + 30))) return f.year ? `filmed in ${f.year}, too late for ${latest}` : "undated, for a historical beat";
+  return null;
+}
+
 const seconds = (len: unknown) => String(len ?? "").split(":").reduce((a, x) => a * 60 + Number(x), 0) || undefined;
 const one = (v: unknown) => strip(String([v].flat()[0] ?? ""));
 
@@ -211,7 +248,8 @@ export async function searchArchive(query: string, limit = 6): Promise<FoundVide
   const words = query.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 2 && !/^(the|and|for|with|from)$/.test(w)).slice(0, 5);
   if (!words.length) return [];
   // every word must be in what the film is about (its title, subjects or description), not only somewhere in a review
-  const about = words.map((w) => `(title:${w} OR subject:${w} OR description:${w})`).join(" AND ");
+  // stems with a wildcard, so "miners" also finds "mining"
+  const about = words.map((w) => (w.length >= 5 && !/^\d+$/.test(w) ? `${stem(w)}*` : w)).map((w) => `(title:${w} OR subject:${w} OR description:${w})`).join(" AND ");
   const q = new URLSearchParams({ q: `collection:prelinger AND mediatype:movies AND licenseurl:* AND ${about}`, rows: String(limit * 2), output: "json" });
   q.append("fl[]", "identifier");
   const ids: string[] = ((await getJson(`https://archive.org/advancedsearch.php?${q}`)).response?.docs ?? []).map((d: any) => String(d.identifier)).filter((id: string) => /^[\w.-]+$/.test(id));
@@ -228,7 +266,7 @@ export async function searchArchive(query: string, limit = 6): Promise<FoundVide
     if (!f) continue;
     const title = one(m.title).slice(0, 120) || id, year = String(m.year ?? m.date ?? "").slice(0, 4), by = one(m.creator);
     out.push({ source: "archive", title, url: `https://archive.org/download/${id}/${encodeURIComponent(f.name)}`, page: `https://archive.org/details/${id}`, licence, author: by || "Unknown",
-      durationSec: seconds(f.length), width: Number(f.width) || undefined, height: Number(f.height) || undefined, about: strip([m.subject].flat().filter(Boolean).join(" ")).slice(0, 300),
+      durationSec: seconds(f.length), width: Number(f.width) || undefined, height: Number(f.height) || undefined, about: strip([m.subject].flat().filter(Boolean).join(" ")).slice(0, 300), description: strip([m.description].flat().filter(Boolean).join(" ")).slice(0, 400), year: yearOf(year),
       credit: `"${title}"${/^\d{4}$/.test(year) ? ` (${year})` : ""}${by ? ` by ${by}` : ""}, ${licence}, via Internet Archive (Prelinger Archives)` });
   }
   return out;
@@ -237,7 +275,7 @@ export async function searchArchive(query: string, limit = 6): Promise<FoundVide
 export async function searchWikimediaVideo(query: string, limit = 6): Promise<FoundVideo[]> {
   const q = new URLSearchParams({
     action: "query", format: "json", generator: "search", gsrsearch: `filetype:video ${query}`, gsrnamespace: "6", gsrlimit: String(Math.min(30, limit * 3)),
-    prop: "videoinfo", viprop: "url|size|mime|extmetadata|derivatives", viextmetadatafilter: "LicenseShortName|Artist|Categories",
+    prop: "videoinfo", viprop: "url|size|mime|extmetadata|derivatives", viextmetadatafilter: "LicenseShortName|Artist|Categories|ImageDescription|DateTimeOriginal",
   });
   const j = await getJson(`https://commons.wikimedia.org/w/api.php?${q}`);
   const pages = Object.values(j.query?.pages ?? {}).sort((a: any, b: any) => (a.index ?? 0) - (b.index ?? 0)) as any[];
@@ -250,7 +288,7 @@ export async function searchWikimediaVideo(query: string, limit = 6): Promise<Fo
     const author = strip(m.Artist?.value ?? "") || "Unknown author";
     const title = p.title.replace(/^File:/, "").replace(/\.[a-z0-9]+$/i, "");
     return [{ source: "wikimedia" as const, title, url: d?.src ?? String(i.url).split("?")[0], page: i.descriptionurl, licence, author, durationSec: i.duration,
-      width: d?.width ?? i.width, height: d?.height ?? i.height, about: strip(m.Categories?.value ?? "").replace(/\|/g, " ").slice(0, 300),
+      width: d?.width ?? i.width, height: d?.height ?? i.height, about: strip(m.Categories?.value ?? "").replace(/\|/g, " ").slice(0, 300), description: strip(m.ImageDescription?.value ?? "").slice(0, 400), year: yearOf(strip(m.DateTimeOriginal?.value ?? "")) ?? yearOf(title.match(/\((1[89]\d\d|20\d\d)\)/)?.[1]),
       credit: `"${title}" by ${author}, ${licence}, via Wikimedia Commons` }];
   }).slice(0, limit);
 }
@@ -268,13 +306,13 @@ export async function searchNasaVideo(query: string, limit = 6): Promise<FoundVi
     if (!file) continue;
     const title = strip(d.title ?? d.nasa_id).slice(0, 120);
     out.push({ source: "nasa", title, url: encodeURI(decodeURI(file)).replace(/^http:/, "https:"), page: `https://images.nasa.gov/details/${id}`, licence: "Public domain (NASA)", author: `NASA${d.center ? ` ${d.center}` : ""}`,
-      about: (d.keywords ?? []).join(" ").slice(0, 300), credit: `"${title.slice(0, 80)}", NASA (public domain)` });
+      about: (d.keywords ?? []).join(" ").slice(0, 300), description: strip(d.description ?? "").slice(0, 400), year: yearOf(d.date_created), credit: `"${title.slice(0, 80)}", NASA (public domain)` });
   }
   return out;
 }
 
 /** Footage made by a generative model is not archive footage: it never goes in a documentary. */
-export const generated = (f: Pick<FoundVideo, "title" | "about">) => /\b(sora|ai[- ]generated|generated (by|with) ai|artificial intelligence generated|midjourney|runway gen|veo ?\d|text[- ]to[- ]video|deepfake)\b/i.test(`${f.title} ${f.about ?? ""}`);
+export const generated = (f: Pick<FoundVideo, "title" | "about" | "description">) => /\b(sora|ai[- ]generated|generated (by|with) ai|artificial intelligence generated|midjourney|runway gen|veo ?\d|text[- ]to[- ]video|deepfake)\b/i.test(`${f.title} ${f.about ?? ""} ${f.description ?? ""}`);
 const VIDEO_SEARCH = { archive: searchArchive, wikimedia: searchWikimediaVideo, nasa: searchNasaVideo };
 export type VideoSource = keyof typeof VIDEO_SEARCH;
 
@@ -295,6 +333,31 @@ const CA = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki
 const remote = (input: string) => (/^https?:/.test(input) ? ["-user_agent", UA, "-rw_timeout", "30000000", ...(CA ? ["-ca_file", CA] : [])] : []);
 const gray = async (file: string, t: number) => (await run("ffmpeg", ["-v", "error", "-ss", t.toFixed(2), "-i", file, "-vf", "scale=64:36,format=gray", "-frames:v", "1", "-f", "rawvideo", "-"], { encoding: "buffer", maxBuffer: 1 << 20 })).stdout as unknown as Buffer;
 const spread = (px: Buffer) => { const m = px.reduce((a, b) => a + b, 0) / px.length; return Math.sqrt(px.reduce((a, b) => a + (b - m) ** 2, 0) / px.length); };
+
+/**
+ * Text or a logo burned into footage (subtitles, a lower third, a channel bug): it would fight the film's own headline.
+ * Three small grey frames; a pixel is an edge where it differs sharply from its neighbour. Subtitles make a band of the
+ * bottom 40% far busier than the picture above it; a logo leaves edges in a corner that stay put while the picture changes.
+ * Measured on real clips: subtitled news 0.27 band / 0.07 corner, archive film at most 0.05 / 0.02.
+ */
+export async function overlayIn(file: string, durationSec: number): Promise<string | null> {
+  const W = 320, H = 180;
+  const frames = await Promise.all([0.2, 0.5, 0.8].map(async (f) => (await run("ffmpeg", ["-v", "error", "-ss", (durationSec * f).toFixed(2), "-i", file, "-vf", `scale=${W}:${H},format=gray`, "-frames:v", "1", "-f", "rawvideo", "-"], { encoding: "buffer", maxBuffer: 1 << 20 })).stdout as unknown as Buffer));
+  const edges = frames.map((px) => Uint8Array.from({ length: W * H }, (_, i) => (i % W < W - 1 && Math.abs(px[i] - px[i + 1]) > 60 ? 1 : 0)));
+  const dens = (e: Uint8Array, x0: number, y0: number, x1: number, y1: number) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) n += e[y * W + x]; return n / ((x1 - x0) * (y1 - y0)); };
+  const lowY = Math.round(H * 0.6);
+  const texty = edges.filter((e) => {
+    const rows = Array.from({ length: H }, (_, y) => dens(e, 0, y, W, y + 1));
+    const above = rows.slice(0, lowY).sort((a, b) => a - b)[Math.round(lowY / 2)];
+    const band = Math.max(...rows.slice(lowY, H - 3).map((_, i) => (rows[lowY + i] + rows[lowY + i + 1] + rows[lowY + i + 2] + rows[lowY + i + 3]) / 4));
+    return band >= 0.12 && band >= 4 * (above + 0.01);
+  }).length;
+  if (texty >= 2) return "text burned in";
+  const still = Uint8Array.from({ length: W * H }, (_, i) => edges[0][i] & edges[1][i] & edges[2][i]);
+  const centre = dens(still, 80, 45, 240, 135), cw = 48, ch = 27;
+  const corner = Math.max(dens(still, 0, 0, cw, ch), dens(still, W - cw, 0, W, ch), dens(still, 0, H - ch, cw, H), dens(still, W - cw, H - ch, W, H));
+  return corner >= 0.04 && corner >= 3 * (centre + 0.005) ? "a logo burned in" : null;
+}
 
 /**
  * A short silent H.264 clip from a found video, scaled and cropped to the frame, cached by URL and size. The source must
@@ -338,6 +401,8 @@ export async function fetchVideoClip(url: string, o: { width: number; height: nu
       const [a, b] = await Promise.all([gray(tmp, p.durationSec * 0.2), gray(tmp, p.durationSec * 0.8)]);
       if (spread(a) < 6 || spread(b) < 6) { why.push(`${at}s: blank`); continue; }
       if (a.reduce((s, x, i) => s + Math.abs(x - b[i]), 0) / a.length < 2.5) { why.push(`${at}s: does not move`); continue; }
+      const over = await overlayIn(tmp, p.durationSec);
+      if (over) { why.push(`${at}s: ${over}`); continue; }
       await rename(tmp, out);
       return { path: out, durationSec: p.durationSec };
     } catch (e: any) { why.push(`${at}s: ${String(e?.stderr || e?.message || e).trim().split("\n").at(-1)!.slice(0, 120)}`); }

@@ -74,7 +74,9 @@ export function spelled(text: string): string {
     out.push(String(total + cur) + (toks[last].match(/[.,;:!?]$/)?.[0] ?? ""));
     i = last + 1;
   }
-  return out.join("").replace(/(?<![$\d.])(\d+) cents?\b(?!\s+(?:in|out of)\s)/gi, (_, n) => `$${(Number(n) / 100).toFixed(2)}`).replace(/(?<![$\d.,])(\d[\d,]*(?:\.\d+)?) dollars?\b(?!\s+(?:in|out of)\s)/gi, "$$$1");
+  return out.join("").replace(/(?<![$\d.])(\d+) cents?\b(?!\s+(?:in|out of)\s)/gi, (_, n) => `$${(Number(n) / 100).toFixed(2)}`).replace(/(?<![$\d.,])(\d[\d,]*(?:\.\d+)?) dollars?\b(?!\s+(?:in|out of)\s)/gi, "$$$1")
+    // 300000 reads as 300,000 on screen (5+ digits only, so years and 4-digit amounts stay as they are)
+    .replace(/(?<![\d.,])\d{5,}(?![\d.,])/g, (n) => Number(n).toLocaleString("en-US"));
 }
 
 const SCALE: Record<string, number> = { thousand: 1e3, k: 1e3, million: 1e6, m: 1e6, billion: 1e9, b: 1e9, bn: 1e9, trillion: 1e12, t: 1e12 };
@@ -162,7 +164,7 @@ export function pictureQuery(text: string, topic = ""): string {
 export function headline(text: string, max = 48): string {
   const t = text.trim().replace(/[.!?]+$/, "");
   if (t.length <= max) return t;
-  const clauses = t.split(/[,;:—–]\s*|\s-\s/).map((c) => c.trim()).filter((c) => c.split(/\s+/).length >= 2);
+  const clauses = t.split(/(?:,(?!\d{3}\b)|[;:—–])\s*|\s-\s/).map((c) => c.trim()).filter((c) => c.split(/\s+/).length >= 2);
   const fit = clauses.filter((c) => c.length <= max).sort((a, b) => (/[$\d]/.test(b) ? 1 : 0) - (/[$\d]/.test(a) ? 1 : 0) || b.length - a.length)[0];
   if (fit) return fit.replace(/^(and|but|so|or)\s+/i, "").replace(/^./, (c) => c.toUpperCase());
   const words = t.split(/\s+/);
@@ -303,7 +305,7 @@ const ROUTE = /\b(from|between|across|route|drove|flew|shipped|moved|travel\w*|j
 const NEWS = /\b(headlines?|announced|announcement|front page|made the news|newspapers?|reported that|press release)\b/i;
 /** The clause of a sentence that carries a year, without the year: "built their first system in 1958" gives "Built their first system". */
 export function dateLabel(text: string, year: number): string {
-  const parts = text.split(/[,;:]\s*|\s(?:and then|then|but)\s/i);
+  const parts = text.split(/(?:,(?!\d{3}\b)|[;:])\s*|\s(?:and then|then|but)\s/i);
   const c = parts.find((x) => x.includes(String(year))) ?? text;
   const t = c.replace(new RegExp(`\\s*\\b(?:in|by|since|until|from|of|around|circa|back in)?\\s*${year}s?\\b`, "i"), "").replace(/[.!?]+$/, "").trim();
   return t.split(/\s+/).length >= 2 ? headline(t, 60).replace(/^./, (x) => x.toUpperCase()) : String(year);
@@ -555,22 +557,20 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
     }
     return null;
   };
-  // moving footage for a picture beat ("mix": every other one) that a clip can cover; null means use a still
+  // moving footage for a picture beat that a clip can cover and clearly fits ("mix": never two in a row); null means a still
   const filmCache = new Map<string, find.FoundVideo[]>();
-  let pictureBeats = 0;
+  let lastFilm = -2;
   const findFootage = async (i: number, q: PlannedBeat): Promise<{ assetId: string; tag: string } | null> => {
-    const mode = a.broll ?? "mix", dur = (i + 1 < beats.length ? starts[i + 1] : tEnd) - starts[i];
-    if (mode === "stills" || q.scene === "object" || q.imageAssetId || (mode === "mix" && pictureBeats++ % 2) || dur > find.CLIP_SEC - 0.2) return null;
-    for (const query of [...new Set([q.imageQuery, a.title].filter(Boolean))] as string[]) {
-      if (!filmCache.has(query)) filmCache.set(query, await find.findVideos(query, { limit: 4 }).then((r) => { notes.push(...r.skipped.map((s) => `video search: ${s}`)); return r.results; }).catch(() => []));
-      const words = query.toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !/^\d+s?$/.test(w));
-      for (const f of filmCache.get(query)!.filter((f) => !used.has(f.url) && (f.durationSec ?? find.CLIP_SEC) >= dur && !/cartoon|animated|animation/i.test(f.about ?? "")
-        // footage must match two of the search words (one, for a one-word search): a single shared word finds anything
-        && words.filter((w) => `${f.title} ${f.about ?? ""}`.toLowerCase().includes(w)).length >= Math.min(2, words.length))) {
+    const mode = a.broll ?? "mix", dur = (i + 1 < beats.length ? starts[i + 1] : tEnd) - starts[i], beat = beats[i].sentence ?? beats[i].text;
+    if (mode === "stills" || q.scene === "object" || q.imageAssetId || (mode === "mix" && lastFilm === i - 1) || dur > find.CLIP_SEC - 0.2) return null;
+    const years = yearsIn(spelled(beat)).length ? yearsIn(spelled(beat)) : dates.map((x) => x.year);
+    for (const query of find.footageQueries(a.title, beat, lines.join(" "))) {
+      if (!filmCache.has(query)) filmCache.set(query, await find.findVideos(query, { limit: 6 }).then((r) => { notes.push(...r.skipped.map((s) => `video search: ${s}`)); return r.results; }).catch(() => []));
+      for (const f of filmCache.get(query)!.filter((f) => !used.has(f.url) && (f.durationSec ?? find.CLIP_SEC) >= dur && !find.footageFit(f, { topic: a.title, beat, years }))) {
         used.add(f.url);
         try {
           const r = await find.addFoundVideo(projectId, f, by);
-          if (r.durationSec >= dur) return { assetId: r.assetId, tag: `FILM · ${{ archive: "PRELINGER ARCHIVES", wikimedia: "WIKIMEDIA COMMONS", nasa: "NASA" }[f.source]}` };
+          if (r.durationSec >= dur) { lastFilm = i; return { assetId: r.assetId, tag: `FILM · ${{ archive: "PRELINGER ARCHIVES", wikimedia: "WIKIMEDIA COMMONS", nasa: "NASA" }[f.source]}` }; }
         } catch (e) { notes.push(`skipped a video: ${e instanceof Error ? e.message.slice(-200) : e}`); }
       }
     }
