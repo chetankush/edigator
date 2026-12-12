@@ -30,6 +30,20 @@ test("chunks follow clip boundaries, merge short pieces and split long ones", ()
   assert.ok(b.some(([x]) => x === 300), "a shot boundary stays a chunk boundary");
 });
 
+test("a chunk's index keeps only the clips on screen in it", async () => {
+  const { trimIndex, writeProject } = await import("./index.ts");
+  const { readFileSync } = await import("node:fs");
+  const shots = Array.from({ length: 50 }, (_, i) => ({ id: `s${i}`, mode: "cartridge", cartridgeId: "title-card", props: { title: `T${i}` }, startFrame: i * 90, durationFrames: 90 }));
+  const p = ProjectManifest.parse({ id: "t", version: 0, config: cfg, assets: {}, tracks: { animation: shots } });
+  const dir = mkdtempSync(join(tmpdir(), "trim-"));
+  await writeProject(p, dir);
+  const html = readFileSync(join(dir, "index.html"), "utf8");
+  const kept = trimIndex(html, 30, 36); // seconds 30 to 36: shots 10 and 11 (and the edges)
+  assert.deepEqual([...kept.matchAll(/data-composition-src="compositions\/(s\d+)\.html"/g)].map((m) => m[1]), ["s9", "s10", "s11", "s12"]);
+  assert.match(kept, /data-composition-id="main"/);
+  assert.match(kept, /window\.__timelines\["main"\]/);
+});
+
 test("export: exact frames, sound at -14 LUFS, and only edited chunks re-render", { timeout: 600_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "export-"));
   const cam = join(dir, "cam.mp4");

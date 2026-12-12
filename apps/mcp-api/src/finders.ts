@@ -33,9 +33,13 @@ export async function politeFetch(url: string, tries = 5): Promise<Response> {
   const host = new URL(url).host;
   for (let n = 0; ; n++) {
     await pace(host);
-    const r = await net.fetch(url, { headers: { "user-agent": UA, "api-user-agent": UA } });
+    // a server that never answers must not stall a long build: give up after 45 s (the caller skips that picture)
+    const r = await net.fetch(url, { headers: { "user-agent": UA, "api-user-agent": UA }, signal: AbortSignal.timeout(45_000) });
     if ((r.status !== 429 && r.status !== 503) || n >= tries - 1) return r;
     const after = Number(r.headers.get("retry-after"));
+    // Wikimedia refuses some thumbnails for 10 minutes ("retry-after: 600"): waiting stalled long builds for minutes per
+    // picture, so a long refusal is final and the caller moves on to the next picture
+    if (after > 60) return r;
     await net.sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 60) * 1000 : 4000 * 2 ** n);
   }
 }

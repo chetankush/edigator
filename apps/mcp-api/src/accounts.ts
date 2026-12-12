@@ -10,13 +10,13 @@ import { HOME } from "./store.ts";
 const scryptAsync = promisify(scrypt) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
 
 export type PlanId = "free" | "pro" | "team" | "enterprise";
-export interface Plan { id: PlanId; title: string; exportsPerMonth: number; maxHeight: number; watermark: boolean; maxUploadMB: number; storageMB: number }
+export interface Plan { id: PlanId; title: string; exportsPerMonth: number; maxHeight: number; watermark: boolean; maxUploadMB: number; storageMB: number; /** longest documentary script, in characters (about 900 make a minute of narration) */ docMaxChars: number }
 // shortcut: Team/Enterprise limits (and all storage sizes) are placeholders until pricing is final; change them here.
 export const PLANS: Record<PlanId, Plan> = {
-  free: { id: "free", title: "Free", exportsPerMonth: 3, maxHeight: 720, watermark: true, maxUploadMB: 500, storageMB: 2_000 },
-  pro: { id: "pro", title: "Pro", exportsPerMonth: 50, maxHeight: 1080, watermark: false, maxUploadMB: 4_000, storageMB: 50_000 },
-  team: { id: "team", title: "Team", exportsPerMonth: 200, maxHeight: 2160, watermark: false, maxUploadMB: 4_000, storageMB: 200_000 },
-  enterprise: { id: "enterprise", title: "Enterprise", exportsPerMonth: 100_000, maxHeight: 2160, watermark: false, maxUploadMB: 10_000, storageMB: 1_000_000 },
+  free: { id: "free", title: "Free", exportsPerMonth: 3, maxHeight: 720, watermark: true, maxUploadMB: 500, storageMB: 2_000, docMaxChars: 5_400 },
+  pro: { id: "pro", title: "Pro", exportsPerMonth: 50, maxHeight: 1080, watermark: false, maxUploadMB: 4_000, storageMB: 50_000, docMaxChars: 30_000 },
+  team: { id: "team", title: "Team", exportsPerMonth: 200, maxHeight: 2160, watermark: false, maxUploadMB: 4_000, storageMB: 200_000, docMaxChars: 30_000 },
+  enterprise: { id: "enterprise", title: "Enterprise", exportsPerMonth: 100_000, maxHeight: 2160, watermark: false, maxUploadMB: 10_000, storageMB: 1_000_000, docMaxChars: 30_000 },
 };
 
 export interface User { id: string; email: string; plan: PlanId; created: number }

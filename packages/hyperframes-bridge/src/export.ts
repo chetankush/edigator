@@ -3,12 +3,12 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { type ProjectManifest, projectEndFrame } from "@editor/schema";
 import { mixSoundtrack, mux, resolveSfxHooks, type ElevenLabsOpts } from "@editor/sound-engine";
-import { render, shotHtml, stylePackOf, writeProject } from "./index.ts";
+import { render, shotHtml, stylePackOf, trimIndex, writeProject } from "./index.ts";
 import { captionsScene } from "./captions.ts";
 
 const run = promisify(execFile);
@@ -118,10 +118,16 @@ export async function exportFilm(input: ProjectManifest, buildDir: string, out: 
   let done = chunks.length - todo.length;
   report({ stage: "picture", done, total: chunks.length });
 
+  // each chunk renders from an index of only the clips on screen in it, without sound: with the full index every chunk
+  // compiled every scene of the film (35 s a chunk at 181 shots, against 6 s) and mixed audio it then threw away
+  const index = await readFile(join(buildDir, "index.html"), "utf8");
   await pool(todo, o.concurrency ?? 3, async (c) => {
     const file = join(chunkDir, `${c.hash}.mp4`);
     const tmp = join(chunkDir, `${c.hash}.part.mp4`);
-    await render(buildDir, tmp, { startFrame: c.startFrame, endFrame: c.endFrame, fps }, { HYPERFRAMES_RENDER_LOCK: "off" });
+    const entry = `chunk-${c.hash.slice(0, 16)}.html`;
+    await writeFile(join(buildDir, entry), trimIndex(index, c.startFrame / fps, c.endFrame / fps));
+    try { await render(buildDir, tmp, { startFrame: c.startFrame, endFrame: c.endFrame, fps }, { HYPERFRAMES_RENDER_LOCK: "off" }, ["-c", entry]); }
+    finally { await rm(join(buildDir, entry), { force: true }); }
     await rename(tmp, file);
     report({ stage: "picture", done: ++done, total: chunks.length });
   });

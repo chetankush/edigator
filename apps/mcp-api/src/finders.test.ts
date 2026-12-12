@@ -57,6 +57,13 @@ test("a rate-limited source is retried after a pause; one that is down is skippe
   assert.ok(waits.includes(2000), "honours Retry-After");
   assert.deepEqual(r.results.map((x) => x.title), ["Vault"]);
   assert.match(r.skipped.join(), /loc: www.loc.gov answered 403/);
+  // a ten-minute refusal is not waited out: the picture is skipped at once
+  let calls = 0;
+  waits.length = 0;
+  find.net.fetch = async () => { calls++; return new Response("later", { status: 429, headers: { "retry-after": "600" } }); };
+  assert.equal((await find.politeFetch("https://upload.wikimedia.org/x.jpg")).status, 429);
+  assert.equal(calls, 1);
+  assert.ok(waits.every((w) => w < 5000), waits.join());
 });
 
 test("an error page is never saved as a picture", async () => {

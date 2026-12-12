@@ -93,6 +93,7 @@ export function shareIn(text: string): number | null {
   const o = text.match(/\b(one|two|three|\d+) (?:[a-z]+ )?(?:in|out of) (every )?(two|three|four|five|six|seven|eight|nine|ten|\d+)\b/i);
   if (!o) return null;
   const a = W[o[1].toLowerCase()] ?? Number(o[1]), b = W[o[3].toLowerCase()] ?? Number(o[3]);
+  if (/^\d{4}$/.test(o[3]) && b >= 1500 && b <= 2099) return null; // "$35 in 1934" is a year, not one in 1,934
   return b > a ? Math.round((a / b) * 1000) / 10 : null;
 }
 export const yearsIn = (text: string) => [...new Set([...text.matchAll(/\b(1[5-9]\d\d|20\d\d)s?\b/g)].map((m) => Number(m[1])))];
@@ -119,9 +120,13 @@ export const PLACES: Record<string, { name: string; lat: number; lon: number }> 
   "detroit": { name: "Detroit", lat: 42.3314, lon: -83.0458 }, "las vegas": { name: "Las Vegas", lat: 36.1699, lon: -115.1398 },
   "san francisco": { name: "San Francisco", lat: 37.7749, lon: -122.4194 }, "minneapolis": { name: "Minneapolis", lat: 44.9778, lon: -93.265 },
   "omaha": { name: "Omaha", lat: 41.2565, lon: -95.9345 }, "atlanta": { name: "Atlanta", lat: 33.749, lon: -84.388 }, "houston": { name: "Houston", lat: 29.7604, lon: -95.3698 },
+  "philadelphia": { name: "Philadelphia", lat: 39.9496, lon: -75.1503 }, "bretton woods": { name: "Bretton Woods, N.H.", lat: 44.2584, lon: -71.4412 },
+  "fort worth": { name: "Fort Worth", lat: 32.7555, lon: -97.3308 }, "denver": { name: "Denver", lat: 39.7392, lon: -104.9903 },
 };
+// the Continental Congress sat in Philadelphia, not in today's Capitol
+const notPlace = (t: string) => t.replace(/\bcontinental congress\b/gi, " ");
 export function placeIn(text: string) {
-  const t = text.toLowerCase();
+  const t = notPlace(text).toLowerCase();
   const k = Object.keys(PLACES).sort((a, b) => b.length - a.length).find((p) => new RegExp(`\\b${p}\\b`).test(t));
   return k ? PLACES[k] : null;
 }
@@ -154,9 +159,31 @@ export const CONCEPTS: [RegExp, string][] = [
   [/\b(income|wage|wages|salary|job|jobs|work)\b/i, "factory workers 1940s"],
   [/\b(old|age|history|years?|time|grow)\b/i, "old clock"],
 ];
-export function pictureQuery(text: string, topic = ""): string {
-  return (CONCEPTS.find(([re]) => re.test(text))?.[1] ?? CONCEPTS.find(([re]) => re.test(topic))?.[1]) || searchWords(text) || topic;
+/** Other searches for the same idea, used in turn when a long film comes back to it, so its pictures don't run out or repeat. */
+export const MORE: Record<string, string[]> = {
+  "bank lobby customers": ["bank teller window 1930s", "bank customers counter photograph"],
+  "accounting office 1950s": ["office clerks filing cabinets", "typists office 1940s"],
+  "bank interior tellers 1920s": ["bank building 1900s", "bank vault door", "run on the bank 1930s"],
+  "United States Treasury Building": ["Treasury Department Washington 1900s", "United States Mint coin press", "Treasury Department employees"],
+  "New York Stock Exchange trading floor": ["Wall Street 1920s", "stock ticker tape", "Wall Street crowd 1929"],
+  "bookkeeping ledger": ["account book 19th century", "cash register store 1940s"],
+  "department store shoppers 1950s": ["grocery store 1940s customers", "general store interior 1900s"],
+  "Bureau of Engraving and Printing currency": ["United States banknote", "silver certificate", "gold certificate", "United States Mint coins", "national bank note", "Bureau of Engraving and Printing workers", "large size banknote", "dollar coin"],
+  "factory workers 1940s": ["assembly line workers", "steel mill workers 1930s", "farm workers 1930s"],
+  "old clock": ["old map engraving", "historical engraving town", "pocket watch antique"],
+};
+const LEADING = /^(?:(?:The|In|On|By|At|For|From|When|After|Before|Then|But|And|So|Today|Since|Within|While|During|Every|This|That|A|An|President|Secretary)\s+)+/;
+/** Names in a sentence worth searching for: runs of two or more capitalised words ("Woodrow Wilson", "Bureau of Engraving and Printing"). */
+export function namesIn(text: string): string[] {
+  return [...text.matchAll(/\b[A-Z][\w'’.-]*(?:\s+(?:of|and|de)\s+[A-Z][\w'’.-]*|\s+[A-Z][\w'’.-]*)+/g)]
+    .map((m) => m[0].replace(LEADING, "").replace(/['’]s$/, "").replace(/[.]$/, "").trim())
+    .filter((n) => n.split(/\s+/).length >= 2 && !/^(January|February|March|April|May|June|July|August|September|October|November|December)\b|^United States$/.test(n));
 }
+/** What to search the archives for: a name the sentence gives, else the idea it is about, else its strongest words. */
+export function pictureQuery(text: string, topic = ""): string {
+  return namesIn(text)[0] ?? ideaQuery(text, topic);
+}
+const ideaQuery = (text: string, topic = "") => (CONCEPTS.find(([re]) => re.test(text))?.[1] ?? CONCEPTS.find(([re]) => re.test(topic))?.[1]) || searchWords(text) || topic;
 
 /** The line that goes on screen: the beat itself when short, else its strongest clause, at most about seven words. */
 export function headline(text: string, max = 48): string {
@@ -207,9 +234,25 @@ export interface Unit { text: string; start: number; end: number }
 export interface Beat { text: string; start: number; end: number; sentence?: string; part?: number }
 export interface Word { text: string; start: number; end: number }
 
-/** Sentences of the narration, each spoken as its own line so its timing is exact. */
-export const sentences = (script: string) => paragraphs(script).flat();
-const paragraphs = (script: string) => ops.narrationOf(script).map((para) => para.split(/(?<=[.!?]["”’)]?)\s+(?=["“(]?[A-Z0-9$])/).map((s) => s.trim()).filter(Boolean));
+/** Sentences of the narration, each spoken as its own line so its timing is exact. Chapter headings are not spoken. */
+export const sentences = (script: string) => chaptersOf(script).flatMap((c) => c.paras.flat());
+const paragraphs = (body: string) => ops.narrationOf(body).map((para) => para.split(/(?<=[.!?]["”’)]?)\s+(?=["“(]?[A-Z0-9$])/).map((s) => s.trim()).filter(Boolean));
+
+/** A heading line: "## The Gold Standard", "# Part one", or "CHAPTER 3: The Fed" / "Chapter: The Fed". */
+const HEADING = /^[ \t]*(?:#{1,3}[ \t]+(.{1,80}?)|chapter\b[ \t\w.-]{0,12}:[ \t]*(.{1,80}?))[ \t#]*$/gim;
+/** The script cut at its chapter headings: text before the first heading is an untitled opening (the "Intro"). */
+export function chaptersOf(script: string): { title: string | null; paras: string[][] }[] {
+  const marks = [...script.matchAll(HEADING)];
+  const parts = [{ title: null as string | null, body: script.slice(0, marks[0]?.index ?? script.length) },
+    ...marks.map((m, i) => ({ title: (m[1] ?? m[2]).trim(), body: script.slice(m.index! + m[0].length, marks[i + 1]?.index ?? script.length) }))];
+  return parts.map((p) => ({ title: p.title, paras: paragraphs(p.body) })).filter((p) => p.title || p.paras.length);
+}
+
+/** Seconds as a YouTube chapter stamp: 0:00, 4:05, 1:02:09. */
+export const clock = (sec: number) => {
+  const s = Math.floor(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${r}` : `${m}:${r}`;
+};
 
 /**
  * Cut the spoken units into beats of about 2.5 to 4 seconds: long units split at a comma (or between words) near
@@ -263,11 +306,15 @@ export interface PlannedBeat {
 export function photoPlan(text: string, look: Look, index: number, topic?: string, why = "an archive picture", bare = false): PlannedBeat {
   const layout = look.photos[index % look.photos.length], years = yearsIn(text), src = sourceIn(text);
   const stamp = years[0] ? String(years[0]) : src ? cut(src.toUpperCase(), 40) : "";
+  // the camera changes from picture to picture: where the depth move centres, the grade, the pan's side and speed
+  const k = Math.floor(index / look.photos.length), FOCUS = [[0.5, 0.42], [0.36, 0.4], [0.64, 0.46], [0.5, 0.32], [0.42, 0.5]];
   if (layout === "parallax") return { scene: "photo", why, imageQuery: pictureQuery(text, topic), props: {
-    caption: bare ? "" : headline(text, 48), sub: bare ? "" : stamp, focusX: 0.5, focusY: 0.42 } };
+    caption: bare ? "" : headline(text, 48), sub: bare ? "" : stamp, focusX: FOCUS[k % 5][0], focusY: FOCUS[k % 5][1],
+    ...(k % 3 === 2 ? { grade: k % 2 ? "mono" : "warm" } : {}), ...(!bare && k % 5 === 3 ? { print: true } : {}) } };
   return { scene: "evidence", why, imageQuery: pictureQuery(text, topic), props: {
     heading: bare ? "" : headline(text, layout === "panel" ? 40 : 48), stamp: bare ? "" : stamp, sub: "",
-    layout: bare ? "full" : layout, side: index % 4 < 2 ? "right" : "left", mark: !bare && look.ring && !!(years[0] || src), markX: 0.5, markY: 0.5, markR: 0.13, pan: index % 2 ? -0.4 : 0.4 } };
+    layout: bare ? "full" : layout, side: index % 4 < 2 ? "right" : "left", mark: !bare && look.ring && !!(years[0] || src), markX: 0.5, markY: 0.5, markR: 0.13,
+    pan: [0.4, -0.55, 0.3, -0.45, 0.6, -0.35][(index + k) % 6] } };
 }
 
 /** A dive from orbit onto a place, with the beat's figure (or the place's name) as the reading. */
@@ -280,7 +327,7 @@ export function satellitePlan(text: string, place: { name: string; lat: number; 
 
 /** Every known place a sentence names, in the order it names them. */
 export function placesIn(text: string) {
-  const t = text.toLowerCase(), seen = new Set<string>();
+  const t = notPlace(text).toLowerCase(), seen = new Set<string>();
   return Object.keys(PLACES).sort((a, b) => b.length - a.length).map((k) => ({ k, at: t.search(new RegExp(`\\b${k}\\b`)) })).filter((x) => x.at >= 0)
     .sort((a, b) => a.at - b.at).map((x) => PLACES[x.k]).filter((p) => !seen.has(p.name) && !!seen.add(p.name));
 }
@@ -410,16 +457,19 @@ export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?:
 
 export const voiceOk = (v: string) => /^[a-z]{2}_[a-z]+$/.test(v);
 const SCENES = Object.keys(CARTRIDGE) as [Scene, ...Scene[]];
+/** The longest script one film takes: about 30 minutes of narration (a minute is about 900 characters). Plans can cap it lower. */
+export const MAX_CHARS = 30000;
 /** What make_documentary takes, for the REST route and the MCP tool alike. */
 export const DocShape = z.object({
   title: z.string().min(1).max(120).describe("the film's title (also the closing card and the fallback picture search)"),
-  script: z.string().max(20000).optional().describe("the narration: plain paragraphs, or a written script whose NARRATOR blocks are read"),
+  script: z.string().max(MAX_CHARS).optional().describe("the narration: plain paragraphs, or a written script whose NARRATOR blocks are read. A line '## Chapter title' (or 'CHAPTER 2: Title') starts a chapter: a title card, and a YouTube chapter stamp in the result. About 900 characters make a minute"),
   beats: z.array(z.object({
     text: z.string().min(1).max(400).describe("words spoken in this beat (one or more whole sentences, or a clause ending at a comma)"),
     scene: z.enum(SCENES).optional(), cartridgeId: z.string().optional(), props: z.record(z.string(), z.unknown()).optional(),
     imageQuery: z.string().max(120).optional(), imageAssetId: z.string().optional(),
     place: z.object({ name: z.string().max(40), lat: z.number().min(-85).max(85), lon: z.number().min(-180).max(180) }).optional(),
-  })).max(80).optional().describe("your own beat plan, spoken in order; replaces script. Leave scene out to let the built-in picker choose"),
+    chapter: z.string().min(1).max(80).optional().describe("this beat starts a new chapter with this title (a chapter card before it)"),
+  })).max(400).optional().describe("your own beat plan, spoken in order; replaces script. Leave scene out to let the built-in picker choose"),
   look: z.enum(Object.keys(LOOKS) as [string, ...string[]]).default("documentary-gold"),
   aspect: z.enum(["16:9", "9:16"]).optional().describe("defaults to the look's shape"),
   voice: z.string().regex(/^[a-z]{2}_[a-z]+$/).default("am_michael").describe("a local Kokoro voice: am_michael, am_adam, af_heart, af_bella, bm_george, bf_emma…"),
@@ -430,10 +480,12 @@ export const DocShape = z.object({
 export const DocArgs = DocShape.refine((a) => a.script?.trim() || a.beats?.length, "give a script or beats");
 export interface DocInput {
   title: string; script?: string; voice?: string; speed?: number; look?: string; aspect?: "16:9" | "9:16"; channel?: string;
-  /** your own beat plan: each beat is spoken in order; give scene or cartridgeId (+props) and optionally imageQuery, imageAssetId or place */
-  beats?: { text: string; scene?: Scene; cartridgeId?: string; props?: Record<string, unknown>; imageQuery?: string; imageAssetId?: string; place?: { name: string; lat: number; lon: number } }[];
+  /** your own beat plan: each beat is spoken in order; give scene or cartridgeId (+props) and optionally imageQuery, imageAssetId, place or chapter */
+  beats?: { text: string; scene?: Scene; cartridgeId?: string; props?: Record<string, unknown>; imageQuery?: string; imageAssetId?: string; place?: { name: string; lat: number; lon: number }; chapter?: string }[];
   music?: find.Mood | "none"; endCard?: boolean; broll?: "mix" | "video" | "stills";
 }
+/** How many characters of narration a documentary has (what plan limits count). */
+export const docChars = (a: Pick<DocInput, "script" | "beats">) => (a.beats?.length ? a.beats.map((b) => b.text).join(" ") : a.script ?? "").length;
 
 /** Arguments for creating the project a documentary is built in. */
 export function docProjectArgs(projectId: string, a: DocInput) {
@@ -446,6 +498,8 @@ export function docProjectArgs(projectId: string, a: DocInput) {
 export interface DocReport {
   projectId: string; durationSec: number; look: string; voice: string;
   beats: { shotId: string; startSec: number; endSec: number; text: string; scene: Scene | string; cartridgeId: string; why: string }[];
+  /** where each chapter starts, and the same as lines to paste into a YouTube description ("0:00 Intro") */
+  chapters: { title: string; startSec: number }[]; youtubeChapters: string;
   music?: { title: string; credit: string }; check: { ok: boolean; errors: string[] }; selfCheck: { shotId: string; ok: boolean; mean: number; std: number; fixed?: string }[];
   stills: string; credits: string; notes: string[];
 }
@@ -454,46 +508,51 @@ type Step = (step: string, summary?: string) => void;
 /** The voice seam: tests replace speak with a stub that writes a silent WAV. */
 export const voice = { speak: undefined as undefined | ((lines: string[], out: string, o: object) => Promise<{ durationSec: number; lines?: [number, number][] } | null>) };
 
-/** Build a documentary into an existing (empty) project. Steps report progress; the result says what was made and checked. */
-export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: string; step?: Step; selfCheck?: boolean } = {}): Promise<DocReport> {
-  const by = o.by ?? "documentary", step = o.step ?? (() => {}), notes: string[] = [];
-  const look = LOOKS[a.look ?? "documentary-gold"];
-  if (!look) throw new Error(`unknown look "${a.look}"`);
-  const vo = a.voice ?? "am_michael";
-  if (!voiceOk(vo)) throw new Error(`"${vo}" is not a voice name (like am_michael or af_heart)`);
-  const p0 = await load(projectId), fps = p0.config.fps, W = p0.config.width, H = p0.config.height;
-  const lines = a.beats?.length ? a.beats.map((b) => b.text.trim()).filter(Boolean) : sentences(a.script ?? "");
-  if (!lines.length) throw new Error("The script has nothing to say.");
-  if (lines.join(" ").length > 20000) throw new Error("The script is too long for one film (20,000 characters at most).");
+/** How a shot looks, roughly: two shots in a row with the same signature read as a repeat. */
+export const lookOf = (pl: PlannedBeat) => (pl.cartridgeId ?? CARTRIDGE[pl.scene]) + (pl.scene === "evidence" ? `:${pl.props.layout}:${pl.props.side}` : pl.scene === "photo" ? `:${pl.props.print ? "print" : "plain"}` : "");
 
-  // 1. voice: each sentence (or each beat of your plan) is its own line, so we know exactly when it is spoken
-  step("voice", `${lines.length} lines`);
-  // a short breath between sentences, a longer one between paragraphs; a plan's mid-sentence beats run on
-  const gaps = a.beats?.length ? lines.map((l) => (/[.!?]["”’)]?$/.test(l) ? 0.35 : 0.12)) : paragraphs(a.script ?? "").flatMap((ps) => ps.map((_, j) => (j === ps.length - 1 ? 0.6 : 0.3)));
-  const v = await ops.makeVoiceover(projectId, { script: "", lines, voice: vo, speed: a.speed, gaps, speak: voice.speak }, by);
-  const LEAD = 0.5;
-  await ops.updateClip(projectId, v.assetId, { startFrame: Math.round(LEAD * fps) }, { by, record: false });
-  const spans = v.spans ?? spreadEvenly(lines, v.durationSec);
-  const words = ((await load(projectId)).assets[v.assetId]?.transcript ?? []) as Word[];
-  const units = lines.map((t, i) => ({ text: t, start: spans[i][0], end: spans[i][1] }));
-  let beats: Beat[];
-  if (a.beats?.length) beats = units.map((u) => ({ ...u }));
-  else beats = splitBeats(units, words);
-  // each beat runs from just before its first word to just before the next beat's first word
-  const tEnd = LEAD + v.durationSec + 0.4;
-  const starts = beats.map((b, i) => (i === 0 ? 0 : Math.max(0, LEAD + b.start - 0.12)));
+/**
+ * Keep a long film varied: no shot looks like the one before it (rails and bars may continue once), no scene other than a
+ * picture comes more than twice in six shots, and a picture search the film already used moves on to another search for
+ * the same idea. Beats in `fixed` (an agent's own choices) keep their scene.
+ */
+export function vary(plans: PlannedBeat[], texts: string[], look: Look, topic?: string, fixed = new Set<number>()) {
+  const uses = new Map<string, number>(), visits = new Map<string, number>();
+  for (let i = 0; i < plans.length; i++) {
+    let pl = plans[i];
+    const prev = plans[i - 1];
+    if (!fixed.has(i)) {
+      const near = plans.slice(Math.max(0, i - 5), i).filter((q) => q.scene === pl.scene).length;
+      const again = prev && lookOf(pl) === lookOf(prev) && !((pl.scene === "rail" || pl.scene === "bars") && plans[i - 2]?.scene !== pl.scene);
+      const seen = pl.scene === "satellite" && pl.place ? visits.get(pl.place.name) ?? 0 : 0; // a third dive onto one place adds nothing
+      if (again || (!PICTURE.has(pl.scene) && near >= 2) || seen >= 2) pl = plans[i] = photoPlan(texts[i], look, i, topic, `${pl.why}; a ${pl.scene} again so soon, so a picture instead`);
+      if (pl.scene === "satellite" && pl.place) visits.set(pl.place.name, seen + 1);
+      // a picture treated like the one before it: the other side, or the other way of showing a photo
+      if (prev && lookOf(pl) === lookOf(prev)) { if (pl.scene === "evidence") pl.props.side = pl.props.side === "left" ? "right" : "left"; else if (pl.scene === "photo") pl.props.print = !pl.props.print; }
+    }
+    if (pl.imageQuery && !fixed.has(i)) {
+      let q = pl.imageQuery, n = uses.get(q) ?? 0;
+      // a name the film keeps coming back to has only so many pictures: after two, search for the idea instead
+      if (n >= 2 && !MORE[q]) { const idea = ideaQuery(texts[i], topic); if (idea !== q) { q = idea; n = uses.get(q) ?? 0; } }
+      uses.set(q, n + 1);
+      const alt = MORE[q];
+      pl.imageQuery = n && alt ? [q, ...alt][n % (alt.length + 1)] : q;
+    }
+  }
+  return plans;
+}
 
-  // 2. scenes
-  step("plan", `${beats.length} beats`);
-  const plans: PlannedBeat[] = [];
-  const dates = datesIn(lines.map(spelled)); // every dated moment in the film: the timeline rail's cards
+/** A scene for every beat: the agent's own plan where it gives one, the heuristics for the rest, then kept varied. */
+export function planFilm(beats: Beat[], o: { look: Look; title: string; channel?: string; mine?: DocInput["beats"]; notes?: string[] }): PlannedBeat[] {
+  const { look, mine: plan } = o, notes = o.notes ?? [], plans: PlannedBeat[] = [];
+  const dates = datesIn(beats.map((b) => spelled(b.sentence ?? b.text))); // every dated moment in the film: the timeline rail's cards
   beats.forEach((b, i) => {
-    const mine = a.beats?.[i];
+    const mine = plan?.[i];
     const later = !mine && (b.part ?? 0) > 0;
-    const auto = pickScene(later ? b.text : b.sentence ?? b.text, { look, prev: plans[i - 1]?.scene, topic: a.title, channel: a.channel, index: i, dates });
+    const auto = pickScene(later ? b.text : b.sentence ?? b.text, { look, prev: plans[i - 1]?.scene, topic: o.title, channel: o.channel, index: i, dates });
     if (later && (PICTURE.has(auto.scene) || auto.scene === plans[i - 1]?.scene)) {
       // the rest of a long sentence: a picture on its own, so the words on screen aren't a broken half-sentence
-      plans.push(photoPlan(b.sentence ?? b.text, look, i, a.title, "the rest of a long sentence", true)); return;
+      plans.push(photoPlan(b.sentence ?? b.text, look, i, o.title, "the rest of a long sentence", true)); return;
     }
     const prev = plans[i - 1];
     // the rail again: the camera travels on from the card the last shot ended on
@@ -518,9 +577,9 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
     const want = mine.scene ?? sceneOfCart ?? (mine.place ? "satellite" : mine.imageQuery || mine.imageAssetId ? "evidence" : undefined);
     let base = auto;
     if (want && want !== auto.scene) {
-      if (want === "evidence" && !PICTURE.has(auto.scene)) base = photoPlan(b.text, look, i, a.title, "your plan");
+      if (want === "evidence" && !PICTURE.has(auto.scene)) base = photoPlan(b.text, look, i, o.title, "your plan");
       else if (want === "evidence") base = auto;
-      else if (want === "photo" && !mine.props) base = { ...photoPlan(b.text, { ...look, photos: ["parallax"] }, i, a.title, "your plan") };
+      else if (want === "photo" && !mine.props) base = { ...photoPlan(b.text, { ...look, photos: ["parallax"] }, i, o.title, "your plan") };
       else if (want === "satellite" && mine.place) base = satellitePlan(b.text, mine.place);
       else if (want === "title") base = { scene: "title", props: { title: headline(b.text, 60), subtitle: "" }, why: "your plan" };
       else if (mine.props) base = { scene: want, props: {}, why: "your plan" };
@@ -530,19 +589,100 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
     plans.push({ ...base, ...pick(mine), ...(mine.cartridgeId ? { cartridgeId: mine.cartridgeId } : {}),
       props: custom ? { ...(mine.props ?? {}) } : { ...base.props, ...(mine.props ?? {}) }, why: want || mine.props ? "your plan" : base.why });
   });
+  const fixed = new Set(plans.map((_, i) => i).filter((i) => { const m = plan?.[i]; return !!m && !!(m.scene || m.cartridgeId || m.props || m.place || m.imageQuery || m.imageAssetId); }));
+  return vary(plans, beats.map((b) => b.sentence ?? b.text), look, o.title, fixed);
+}
+
+/** Seconds of silence left in the voice for a chapter card. */
+const CARD = 3.2;
+
+/** Build a documentary into an existing (empty) project. Steps report progress; the result says what was made and checked. */
+export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: string; step?: Step; selfCheck?: boolean } = {}): Promise<DocReport> {
+  const by = o.by ?? "documentary", step = o.step ?? (() => {}), notes: string[] = [];
+  const look = LOOKS[a.look ?? "documentary-gold"];
+  if (!look) throw new Error(`unknown look "${a.look}"`);
+  const vo = a.voice ?? "am_michael";
+  if (!voiceOk(vo)) throw new Error(`"${vo}" is not a voice name (like am_michael or af_heart)`);
+  const p0 = await load(projectId), fps = p0.config.fps, W = p0.config.width, H = p0.config.height;
+  // the film in chapters (an untitled opening is the intro), each with its lines and the pause after each line:
+  // a short breath between sentences, a longer one between paragraphs; a plan's mid-sentence beats run on
+  type Section = { title: string | null; lines: string[]; gaps: number[] };
+  const sections: Section[] = a.beats?.length
+    ? a.beats.reduce<Section[]>((acc, b) => {
+      if (b.chapter || !acc.length) acc.push({ title: b.chapter?.trim() || null, lines: [], gaps: [] });
+      acc.at(-1)!.lines.push(b.text.trim()); acc.at(-1)!.gaps.push(/[.!?]["”’)]?$/.test(b.text.trim()) ? 0.35 : 0.12);
+      return acc;
+    }, [])
+    : chaptersOf(a.script ?? "").filter((c) => c.paras.length).map((c) => ({ title: c.title, lines: c.paras.flat(), gaps: c.paras.flatMap((ps) => ps.map((_, j) => (j === ps.length - 1 ? 0.6 : 0.3))) }));
+  const lines = sections.flatMap((s) => s.lines);
+  if (!lines.length || lines.some((l) => !l)) throw new Error("The script has nothing to say.");
+  if (lines.join(" ").length > MAX_CHARS) throw new Error(`The script is too long for one film (${MAX_CHARS.toLocaleString("en-US")} characters, about 30 minutes, at most).`);
+  // the pause before a chapter is long enough for its card
+  const gaps = sections.flatMap((s, k) => s.gaps.map((g, j) => (j === s.gaps.length - 1 && sections[k + 1]?.title ? CARD : g)));
+  const firstLine = sections.map((_, k) => sections.slice(0, k).reduce((n, s) => n + s.lines.length, 0));
+
+  // 1. voice: each sentence (or each beat of your plan) is its own line, so we know exactly when it is spoken
+  const words0 = lines.join(" ").split(/\s+/).length;
+  step("voice", `${lines.length} lines, ${words0} words (about ${Math.max(1, Math.round(words0 / 150))} min of narration)`);
+  // only captions need real word timings; without them the words are placed by length inside each line's measured span
+  // (transcribing a 10-minute voice costs minutes, and the cuts only need to land between words)
+  const v = await ops.makeVoiceover(projectId, { script: "", lines, voice: vo, speed: a.speed, gaps, speak: voice.speak, transcribe: look.captions }, by);
+  const LEAD = sections[0].title ? 0.5 + CARD : 0.5; // an opening chapter card plays before the first word
+  await ops.updateClip(projectId, v.assetId, { startFrame: Math.round(LEAD * fps) }, { by, record: false });
+  const spans = v.spans ?? spreadEvenly(lines, v.durationSec);
+  const heard = ((await load(projectId)).assets[v.assetId]?.transcript ?? []) as Word[];
+  const words = heard.length ? heard : lines.flatMap((l, i) => wordsIn(l, spans[i]));
+  const units = lines.map((t, i) => ({ text: t, start: spans[i][0], end: spans[i][1] }));
+  // beats are cut chapter by chapter, so none runs across a chapter card
+  const firstBeat: number[] = [], beatsIn: number[] = [];
+  const beats: Beat[] = sections.flatMap((s, k) => {
+    const mine = units.slice(firstLine[k], firstLine[k] + s.lines.length);
+    const out = a.beats?.length ? mine.map((u) => ({ ...u })) : splitBeats(mine, words);
+    firstBeat[k] = k ? firstBeat[k - 1] + beatsIn[k - 1] : 0;
+    beatsIn[k] = out.length;
+    return out;
+  });
+  // each beat runs from just before its first word to just before the next beat's first word
+  const tEnd = LEAD + v.durationSec + 0.4;
+  const starts = beats.map((b, i) => (i === 0 && !sections[0].title ? 0 : Math.max(0, LEAD + b.start - 0.12)));
+
+  // 2. scenes, then a card at the head of each chapter
+  const named = sections.filter((s) => s.title).length;
+  step("plan", `${beats.length} beats${named ? `, ${named} chapters` : ""}`);
+  const plans = planFilm(beats, { look, title: a.title, channel: a.channel, mine: a.beats?.length ? a.beats : undefined, notes });
+  const chapterOf: string[] = beats.map(() => "");
+  for (let k = sections.length - 1; k >= 0; k--) {
+    const at = firstBeat[k], title = sections[k].title;
+    for (let i = at; i < at + beatsIn[k]; i++) chapterOf[i] = title ?? "";
+    if (!title) continue;
+    const t0 = at === 0 ? 0 : Math.min(starts[at] - 1, LEAD + spans[firstLine[k] - 1][1] + 0.3);
+    const n = sections.slice(0, k + 1).filter((s) => s.title).length;
+    beats.splice(at, 0, { text: title, start: t0 - LEAD, end: starts[at] - LEAD });
+    starts.splice(at, 0, t0);
+    chapterOf.splice(at, 0, title);
+    plans.splice(at, 0, { scene: "title", props: { kicker: cut(`CHAPTER ${n}`, 24), title: cut(title, 120), subtitle: "" }, why: "chapter title" });
+  }
+  const cardAt = plans.flatMap((pl, i) => (pl.why === "chapter title" ? [i] : []));
 
   // 3. pictures, plates and music
-  step("assets", "finding free pictures");
+  const wanted = plans.filter((pl) => PICTURE.has(pl.scene)).length;
+  step("assets", `finding free pictures for ${wanted} shots`);
   const used = new Set<string>(), queryCache = new Map<string, find.Found[]>(), plateCache = new Map<string, { assetId: string; source: string }[]>();
   const pictures: { assetId: string; tag: string }[] = []; // every picture in the film with its source tag, to fall back on
-  const findPicture = async (query: string | undefined, skip = 0): Promise<{ assetId: string; tag: string } | null> => {
-    for (const q of [...new Set([query, pictureQuery(a.title, ""), a.title].filter(Boolean))] as string[]) {
-      if (!queryCache.has(q)) queryCache.set(q, await find.findImages(q, { limit: 10 }).then((r) => { if (r.skipped.length) notes.push(...r.skipped.map((s) => `image search: ${s}`)); return r.results; }).catch((e) => { notes.push(`image search failed: ${e.message}`); return []; }));
+  let searches = 0, failed = 0;
+  const findPicture = async (query: string | undefined, also: string[] = [], skip = 0): Promise<{ assetId: string; tag: string } | null> => {
+    for (const q of [...new Set([query, ...also, pictureQuery(a.title, ""), a.title].filter(Boolean))] as string[]) {
+      // each search runs once per film; a source that fails is noted and the film goes on without it
+      if (!queryCache.has(q)) {
+        searches++;
+        queryCache.set(q, await find.findImages(q, { limit: 12 }).then((r) => { if (r.skipped.length) notes.push(...r.skipped.map((s) => `image search: ${s}`)); return r.results; }).catch((e) => { failed++; notes.push(`image search failed: ${e.message}`); return []; }));
+      }
       // pictures whose title shares a word with the search come first: the rest only matched somewhere in a long description
       const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !/^\d+s?$/.test(w));
       const hits = (f: find.Found) => words.filter((w) => f.title.toLowerCase().includes(w)).length;
       const fits = (f: find.Found) => ((f.width ?? 16) > (f.height ?? 9)) === W > H ? 1 : 0; // a picture the frame's shape crops less
-      const ok = queryCache.get(q)!.filter((f) => !used.has(f.url) && Math.max(f.width ?? 2000, f.height ?? 2000) >= 1000 && !/\.png/i.test(f.url) && hits(f) > 0)
+      // Wikimedia answers a download of an original file (not a /thumb/) with "429, retry in 10 minutes": skip those
+      const ok = queryCache.get(q)!.filter((f) => !used.has(f.url) && !(f.source === "wikimedia" && /upload\.wikimedia\.org\/wikipedia\/commons\/(?!thumb\/)/.test(f.url)) && Math.max(f.width ?? 2000, f.height ?? 2000) >= 1000 && !/\.png/i.test(f.url) && hits(f) > 0)
         .sort((x, y) => hits(y) + fits(y) - hits(x) - fits(x));
       for (const f of ok.slice(skip)) {
         used.add(f.url);
@@ -576,6 +716,11 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
     }
     return null;
   };
+  // when a beat's own search runs dry: another name it gives, then other searches for the idea of the sentence or the film
+  // (never loose words of the sentence: "afraid world buys" finds fairground stalls and press conferences)
+  const ideas = (t: string, i: number) => { const c = CONCEPTS.find(([re]) => re.test(t))?.[1]; if (!c) return []; const all = [c, ...(MORE[c] ?? [])]; return [...all.slice(i % all.length), ...all.slice(0, i % all.length)]; };
+  const picAlso = (i: number) => [namesIn(beats[i]?.sentence ?? "")[1], ...ideas(beats[i]?.sentence ?? beats[i]?.text ?? "", i), ...ideas(`${chapterOf[i] ?? ""} ${a.title}`, i)].filter(Boolean) as string[];
+  let found = 0;
   for (const [i, pl] of plans.entries()) {
     if (pl.scene === "satellite" && pl.place && !(pl.props.plates as string[] | undefined)?.length) {
       const key = `${pl.place.lat},${pl.place.lon}`;
@@ -609,22 +754,40 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
       const film = await findFootage(i, q);
       // footage plays in the evidence frame, full bleed (the photo scene's depth layers are made for stills)
       if (film && q.scene === "photo") q = plans[i] = { ...q, scene: "evidence", props: { heading: q.props.caption, stamp: q.props.sub, sub: "", layout: "full", side: i % 4 < 2 ? "right" : "left", mark: false, pan: i % 2 ? -0.4 : 0.4 } };
-      const got = film ?? (q.imageAssetId ? { assetId: q.imageAssetId, tag: "PHOTO" } : await findPicture(q.imageQuery));
+      const got = film ?? (q.imageAssetId ? { assetId: q.imageAssetId, tag: "PHOTO" } : await findPicture(q.imageQuery, picAlso(i)));
       if (got) Object.assign(q.props, { assetId: got.assetId, tag: q.props.tag ?? got.tag });
+      if (++found % 10 === 0) step("assets", `pictures for ${found} of ${wanted} shots (${pictures.length} found, ${searches} searches${failed ? `, ${failed} failed` : ""})`);
     }
   }
-  // a picture scene with no picture borrows one already in the film, or becomes a title card
+  // a picture scene with no picture borrows the film's least-used picture that isn't on screen nearby, or becomes a title card
+  const shown = new Map<string, number>();
+  for (const pl of plans) if (pl.props.assetId) shown.set(String(pl.props.assetId), (shown.get(String(pl.props.assetId)) ?? 0) + 1);
+  let borrowed = 0;
   for (const [i, pl] of plans.entries()) if (PICTURE.has(pl.scene) && !pl.props.assetId) {
-    if (pictures.length) Object.assign(pl.props, pictures[i % pictures.length]);
+    const near = new Set(plans.slice(Math.max(0, i - 4), i + 5).map((q) => q.props.assetId)), next = [plans[i - 1]?.props.assetId, plans[i + 1]?.props.assetId];
+    // the same picture twice in a row only when the film has no other
+    const cost = (x: { assetId: string }) => (shown.get(x.assetId) ?? 0) + (near.has(x.assetId) ? 1e3 : 0) + (next.includes(x.assetId) ? 1e6 : 0);
+    const best = [...pictures].sort((x, y) => cost(x) - cost(y))[0];
+    if (best) { Object.assign(pl.props, best); shown.set(best.assetId, (shown.get(best.assetId) ?? 0) + 1); borrowed++; }
     else Object.assign(pl, { scene: "title", props: { title: headline(beats[i].text, 60), subtitle: "" }, why: "no picture found: a title card" });
   }
+  if (borrowed) notes.push(`${borrowed} picture shots reuse a picture from elsewhere in the film (the archives ran out of matches)`);
   let music: DocReport["music"];
+  const len = Math.round(tEnd * fps) + (a.endCard === false ? 0 : 3 * fps);
   if (a.music !== "none") {
+    // the mood's beds take turns: a new one at each chapter card, and another when one runs out, so 15 minutes don't loop one track
+    const beds = new Map<number, Awaited<ReturnType<typeof find.addMusic>>>(), pool = find.MUSIC.filter((m) => m.mood === (a.music ?? look.mood)).length || 1;
+    const bed = async (n: number) => { const k = n % pool; if (!beds.has(k)) beds.set(k, await find.addMusic(projectId, { mood: a.music ?? look.mood, skip: k }, by)); return beds.get(k)!; };
     try {
-      const m = await find.addMusic(projectId, { mood: a.music ?? look.mood }, by);
-      const len = Math.round(tEnd * fps) + (a.endCard === false ? 0 : 3 * fps), each = Math.max(fps, Math.floor(m.durationSec * fps) - fps);
-      for (let at = 0, n = 1; at < len; at += each, n++) await ops.addMediaClip(projectId, { track: "audio", clipId: `music-bed-${n}`, assetId: m.assetId, startFrame: at, durationFrames: Math.min(each, len - at), volume: 0.5, role: "music" }, { by, record: false });
-      music = { title: m.title, credit: m.credit };
+      const cuts = [...new Set([0, ...cardAt.map((i) => Math.round(starts[i] * fps)).filter((f) => f > 0), len])].sort((x, y) => x - y);
+      let n = 0;
+      for (let s = 0; s + 1 < cuts.length; s++) for (let at = cuts[s]; at < cuts[s + 1]; n++) {
+        const m = await bed(n).catch(() => bed(0)), each = Math.max(fps, Math.floor(m.durationSec * fps) - fps), d = Math.min(each, cuts[s + 1] - at);
+        await ops.addMediaClip(projectId, { track: "audio", clipId: `music-bed-${n + 1}`, assetId: m.assetId, startFrame: at, durationFrames: d, volume: 0.5, role: "music" }, { by, record: false });
+        at += d;
+      }
+      const all = [...beds.values()];
+      music = { title: all.map((m) => m.title).join(", "), credit: all.map((m) => m.credit).join("\n") };
     } catch (e) { notes.push(`no music: ${e instanceof Error ? e.message : e}`); }
   }
   await find.addCredits(projectId, [{ assetId: v.assetId, kind: "voice", title: "Narration", author: `Kokoro (${vo}), generated on this computer`, licence: "Apache-2.0 model", source: "", credit: `Narration: Kokoro text-to-speech, voice ${vo}, made locally` }]);
@@ -645,24 +808,26 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
   if (look.captions) await ops.setCaptions(projectId, { enabled: true, style: "pop", wordsPerLine: 3 }, { by, record: false });
 
   // 5. checks: the HyperFrames check, then stills of every shot measured for black or empty frames, with fixes
-  step("check", "checking every shot");
+  step("check", `checking all ${shotIds.length} shots`);
   const c = await ops.checkProject(projectId);
   const errors = c.findings.filter((f: any) => f.severity === "error").map((f: any) => `${f.code ?? ""} ${f.message ?? ""} ${f.selector ?? ""}`.trim().slice(0, 240));
   const selfCheck: DocReport["selfCheck"] = [];
   let stills = "";
   if (o.selfCheck !== false) {
     const bad = new Set(shotIds.filter((id) => errors.some((e) => e.includes(`#${id}-`))));
+    let toMeasure = shotIds; // the first round looks at every shot, later rounds only at the ones just swapped (a long film has hundreds)
     for (let round = 0; round < 3; round++) {
-      const res = await measure(projectId, shotIds, tall(W, H));
-      stills = res.sheet;
+      const res = await measure(projectId, toMeasure, tall(W, H), round === 0);
+      if (round === 0) stills = res.sheet;
       for (const r of res.shots) if (!r.ok) bad.add(r.shotId);
       if (round === 0) selfCheck.push(...res.shots);
       else for (const r of res.shots) { const x = selfCheck.find((y) => y.shotId === r.shotId)!; if (x.fixed) Object.assign(x, { ok: r.ok, mean: r.mean, std: r.std }); }
       if (!bad.size || round === 2) break;
+      step("check", `fixing ${bad.size} shot${bad.size === 1 ? "" : "s"} that looked black or empty`);
       // fix: a picture scene gets another picture; anything else becomes a picture scene; the last resort is a title card
       for (const id of bad) {
         const i = shotIds.indexOf(id), pl = plans[i], beat = beats[i] ?? { text: a.title };
-        const next = round === 0 && pl.scene !== "title" ? await findPicture(pl.imageQuery ?? searchWords(beat.text)) : null;
+        const next = round === 0 && pl.scene !== "title" ? await findPicture(pl.imageQuery ?? searchWords(beat.text), picAlso(i)) : null;
         const fixed: PlannedBeat = next ? photoPlan(beat.text, look, i, a.title) : { scene: "title", props: { title: headline(beat.text, 60), subtitle: "" }, why: "" };
         if (next) Object.assign(fixed.props, { assetId: next.assetId, tag: next.tag });
         const m = selfCheck.find((x) => x.shotId === id);
@@ -672,21 +837,35 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
         const rec = selfCheck.find((x) => x.shotId === id);
         if (rec) rec.fixed = plans[i].scene === "title" ? "title card" : "new picture";
       }
+      toMeasure = [...bad];
       bad.clear();
     }
   }
   const after = errors.length ? await ops.checkProject(projectId) : c;
   const p = await load(projectId);
-  step("done");
+  const shotOf = (i: number) => p.tracks.animation.find((x) => x.id === shotIds[i])!;
+  // YouTube chapters: an untitled opening is "Intro" at 0:00; YouTube wants at least three, each 10 seconds or longer
+  const chapters = !cardAt.length ? [] : [...(cardAt[0] === 0 ? [] : [{ title: "Intro", startSec: 0 }]), ...cardAt.map((i) => ({ title: String(plans[i].props.title), startSec: +(shotOf(i).startFrame / fps).toFixed(2) }))];
+  const youtubeChapters = chapters.map((x) => `${clock(x.startSec)} ${x.title}`).join("\n");
+  if (chapters.length && (chapters.length < 3 || chapters.some((x, i) => (chapters[i + 1]?.startSec ?? projectEndFrame(p) / fps) - x.startSec < 10)))
+    notes.push("YouTube shows chapters only when there are three or more and each is at least 10 seconds long");
+  step("done", chapters.length ? `${chapters.length} chapters` : undefined);
   return {
     projectId, durationSec: +(projectEndFrame(p) / fps).toFixed(2), look: a.look ?? "documentary-gold", voice: vo,
-    beats: plans.map((pl, i) => ({ shotId: shotIds[i], startSec: +(p.tracks.animation.find((x) => x.id === shotIds[i])!.startFrame / fps).toFixed(2), endSec: +((p.tracks.animation.find((x) => x.id === shotIds[i])!.startFrame + p.tracks.animation.find((x) => x.id === shotIds[i])!.durationFrames) / fps).toFixed(2), text: beats[i]?.text ?? "", scene: pl.scene, cartridgeId: pl.cartridgeId ?? CARTRIDGE[pl.scene], why: pl.why })),
+    beats: plans.map((pl, i) => ({ shotId: shotIds[i], startSec: +(shotOf(i).startFrame / fps).toFixed(2), endSec: +((shotOf(i).startFrame + shotOf(i).durationFrames) / fps).toFixed(2), text: beats[i]?.text ?? "", scene: pl.scene, cartridgeId: pl.cartridgeId ?? CARTRIDGE[pl.scene], why: pl.why })),
+    chapters, youtubeChapters,
     music, check: { ok: after.ok, errors: after.findings.filter((f: any) => f.severity === "error").map((f: any) => `${f.code ?? ""} ${f.message ?? ""}`.slice(0, 240)) },
     selfCheck, stills, credits: join(projectDir(projectId), "CREDITS.md"), notes: [...new Set(notes)].slice(0, 30),
   };
 }
 
 const tall = (w: number, h: number) => h > w;
+/** Word times estimated from a line's spoken span, each word's share by its length (with a little for the space). */
+export function wordsIn(line: string, [t0, t1]: [number, number]): Word[] {
+  const ws = line.split(/\s+/).filter(Boolean), total = ws.reduce((n, w) => n + w.length + 1, 0);
+  let at = t0;
+  return ws.map((w) => { const d = ((t1 - t0) * (w.length + 1)) / total, x = { text: w, start: +at.toFixed(3), end: +(at + d * 0.9).toFixed(3) }; at += d; return x; });
+}
 const pick = (b: NonNullable<DocInput["beats"]>[number]) => Object.fromEntries(Object.entries({ imageQuery: b.imageQuery, imageAssetId: b.imageAssetId, place: b.place }).filter(([, v]) => v !== undefined));
 function spreadEvenly(lines: string[], total: number): [number, number][] {
   const chars = lines.reduce((s, l) => s + l.length, 0);
@@ -707,11 +886,11 @@ async function insert(projectId: string, shotId: string, pl: PlannedBeat, startF
 }
 
 /** Stills from the middle of every shot in one browser run; a frame is bad if it is near-black or nearly flat. */
-async function measure(projectId: string, shotIds: string[], isTall: boolean) {
+async function measure(projectId: string, shotIds: string[], isTall: boolean, withSheet = true) {
   const p = await load(projectId), fps = p.config.fps;
   const shots = shotIds.map((id) => p.tracks.animation.find((x) => x.id === id)!);
   const frames = shots.flatMap((s) => [0.4, 0.75].map((f) => s.startFrame + Math.round(f * s.durationFrames)));
-  const out = join(projectDir(projectId), "stills", "documentary");
+  const out = join(projectDir(projectId), "stills", withSheet ? "documentary" : "documentary-recheck");
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   const files = await withProject(projectId, () => snapshotFrames(buildDir(projectId), fps, frames, out));
@@ -722,7 +901,9 @@ async function measure(projectId: string, shotIds: string[], isTall: boolean) {
     return { shotId: s.id, ok: !(mean < 12 && std < 10) && std >= 7, mean, std };
   });
   const sheet = join(projectDir(projectId), "stills", "documentary-sheet.jpg");
-  const pick1 = files.filter((_, i) => i % 2 === 0);
+  if (!withSheet) return { shots: res, sheet };
+  // one still per shot, at most 60 spread over the film, so a long film's sheet stays a readable size
+  const firsts = files.filter((_, i) => i % 2 === 0), every = Math.ceil(firsts.length / 60), pick1 = firsts.filter((_, i) => i % every === 0);
   const cols = isTall ? 8 : 5, w = isTall ? 216 : 384, h = isTall ? 384 : 216;
   await run("ffmpeg", ["-v", "error", "-y", ...pick1.flatMap((f) => ["-i", f]), "-filter_complex",
     pick1.map((_, i) => `[${i}:v]scale=${w}:${h}[v${i}]`).join(";") + ";" + (pick1.length === 1 ? "[v0]null" : pick1.map((_, i) => `[v${i}]`).join("") + `xstack=inputs=${pick1.length}:layout=${pick1.map((_, i) => `${(i % cols) * w}_${Math.floor(i / cols) * h}`).join("|")}:fill=gray`), "-frames:v", "1", sheet]).catch(() => {});

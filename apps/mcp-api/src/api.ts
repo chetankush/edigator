@@ -163,6 +163,7 @@ export function apiRouter(brain: () => Promise<Brain | null> = async () => null)
   r.get("/documentary/looks", wrap(async () => Object.entries(doc.LOOKS).map(([lookId, l]) => ({ id: lookId, title: l.title, blurb: l.blurb, aspect: l.aspect }))));
   r.post("/documentary", wrap(async (req, res) => {
     const a = doc.DocArgs.parse(req.body ?? {});
+    access.assertDocLength(who(res), doc.docChars(a));
     const base = a.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+|-+$/g, "").slice(0, 36) || "documentary";
     const p = await access.createFor(who(res), doc.docProjectArgs(`${base}-${Math.random().toString(36).slice(2, 6)}`, a), by);
     const exp = req.body?.export === true;
