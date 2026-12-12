@@ -97,6 +97,9 @@ export function shareIn(text: string): number | null {
   return b > a ? Math.round((a / b) * 1000) / 10 : null;
 }
 export const yearsIn = (text: string) => [...new Set([...text.matchAll(/\b(1[5-9]\d\d|20\d\d)s?\b/g)].map((m) => Number(m[1])))];
+/** Interpret spoken years such as “eighteen forty-eight” when choosing period footage. */
+const footageYears = (text: string) => yearsIn(spelled(text.replace(/\b(eighteen|nineteen)(?: hundred(?: and)?)? (oh[ -](?:one|two|three|four|five|six|seven|eight|nine)|(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?)\b/gi,
+  (_, century: string, year: string) => String(WORD_NUM[century.toLowerCase()] * 100 + Number(spelled(year.replace(/^oh[ -]/i, "")))))));
 /** Plain numbers that aren't years or money: "from 300 to 850". */
 export const numbersIn = (text: string) => [...text.replace(/\$\s?\d[\d,.]*/g, " ").matchAll(/(?<![\w.])(\d[\d,]*(?:\.\d+)?)(?![\w%])/g)].map((m) => Number(m[1].replace(/,/g, ""))).filter((n) => !(n >= 1500 && n <= 2099 && Number.isInteger(n)));
 
@@ -185,11 +188,15 @@ export function pictureQuery(text: string, topic = ""): string {
 }
 const ideaQuery = (text: string, topic = "") => (CONCEPTS.find(([re]) => re.test(text))?.[1] ?? CONCEPTS.find(([re]) => re.test(topic))?.[1]) || searchWords(text) || topic;
 
+// Keep years as written and group large amounts without rounding long identifiers or splitting decimals.
+const groupHeadlineNumbers = (text: string) => text.replace(/(?<![\w.]|\d,)\d{5,}(?:\.\d+)?(?!\w|[.,]\d)/g,
+  (number) => number.replace(/\d+(?=\.|$)/, (integer) => integer.replace(/\B(?=(\d{3})+$)/g, ",")));
+
 /** The line that goes on screen: the beat itself when short, else its strongest clause, at most about seven words. */
 export function headline(text: string, max = 48): string {
-  const t = text.trim().replace(/[.!?]+$/, "");
+  const t = groupHeadlineNumbers(text.trim().replace(/[.!?]+$/, ""));
   if (t.length <= max) return t;
-  const clauses = t.split(/[,;:—–]\s*|\s-\s/).map((c) => c.trim()).filter((c) => c.split(/\s+/).length >= 2);
+  const clauses = t.split(/(?:,(?!(?<=\d,)\d)|[;:—–])\s*|\s-\s/).map((c) => c.trim()).filter((c) => c.split(/\s+/).length >= 2);
   const fit = clauses.filter((c) => c.length <= max).sort((a, b) => (/[$\d]/.test(b) ? 1 : 0) - (/[$\d]/.test(a) ? 1 : 0) || b.length - a.length)[0];
   if (fit) return fit.replace(/^(and|but|so|or)\s+/i, "").replace(/^./, (c) => c.toUpperCase());
   const words = t.split(/\s+/);
@@ -350,7 +357,7 @@ const ROUTE = /\b(from|between|across|route|drove|flew|shipped|moved|travel\w*|j
 const NEWS = /\b(headlines?|announced|announcement|front page|made the news|newspapers?|reported that|press release)\b/i;
 /** The clause of a sentence that carries a year, without the year: "built their first system in 1958" gives "Built their first system". */
 export function dateLabel(text: string, year: number): string {
-  const parts = text.split(/[,;:]\s*|\s(?:and then|then|but)\s/i);
+  const parts = text.split(/(?:,(?!(?<=\d,)\d)|[;:])\s*|\s(?:and then|then|but)\s/i);
   const c = parts.find((x) => x.includes(String(year))) ?? text;
   const t = c.replace(new RegExp(`\\s*\\b(?:in|by|since|until|from|of|around|circa|back in)?\\s*${year}s?\\b`, "i"), "").replace(/[.!?]+$/, "").trim();
   return t.split(/\s+/).length >= 2 ? headline(t, 60).replace(/^./, (x) => x.toUpperCase()) : String(year);
@@ -408,7 +415,7 @@ export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?:
     const [cx, cy] = x === a ? [ca, cb] : [cb, ca];
     const d = y.value - x.value, cd = cardValue(Math.abs(d));
     if (look.change === "news" && cx.unit === cy.unit) return { scene: "news", why: "a before-and-after amount", props: {
-      tab: cut((ctx.topic ?? "THE NUMBER").toUpperCase(), 24), headline: cut(text.replace(/[.!?]+$/, ""), 80), sub: "",
+      tab: cut((ctx.topic ?? "THE NUMBER").toUpperCase(), 24), headline: cut(groupHeadlineNumbers(text.replace(/[.!?]+$/, "")), 80), sub: "",
       a: { label: years[0] ? String(years[0]) : "BEFORE", value: cx.value, prefix: "$", unit: cx.unit }, b: { label: years[1] ? String(years[1]) : "NOW", value: cy.value, prefix: "$", unit: cy.unit },
       decimals: cx.decimals, delta: cut(`${d >= 0 ? "+" : "−"} $${cd.value}${cd.unit}`, 20), source: src ? cut(`SOURCE: ${src.toUpperCase()}`, 46) : "", bug: cut((ctx.channel ?? "").toUpperCase(), 20) } };
     return { scene: "counter", why: "a before-and-after amount", props: { from: x.value, to: y.value, prefix: "$", label: cut((src ?? labelOf(text, ctx.topic)).toUpperCase(), 80), rate: cut(`${d >= 0 ? "+" : "−"} ${money(Math.abs(d))}`, 60), note: "" } };
@@ -416,7 +423,7 @@ export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?:
   const range = text.match(/\b(from )?(\d[\d,]*) to (\d[\d,]*)\b/i);
   if (range && !m.length && !yearsIn(`${range[2]} ${range[3]}`).length) {
     const a = Number(range[2].replace(/,/g, "")), b = Number(range[3].replace(/,/g, "")), full = !!range[1];
-    return { scene: "news", why: "a range of values", props: { tab: cut((ctx.topic ?? "THE RANGE").toUpperCase(), 24), headline: cut(text.replace(/[.!?]+$/, ""), 80), sub: "",
+    return { scene: "news", why: "a range of values", props: { tab: cut((ctx.topic ?? "THE RANGE").toUpperCase(), 24), headline: cut(groupHeadlineNumbers(text.replace(/[.!?]+$/, "")), 80), sub: "",
       a: { label: full ? "LOWEST" : "FROM", value: a, prefix: "", unit: "" }, b: { label: full ? "HIGHEST" : "TO", value: b, prefix: "", unit: "" }, decimals: 0, delta: full ? cut(`${(b - a).toLocaleString("en-US")} POINTS`, 20) : "", source: src ? cut(`SOURCE: ${src.toUpperCase()}`, 46) : "", bug: cut((ctx.channel ?? "").toUpperCase(), 20) } };
   }
   // one share of people (a second one makes it a record of figures)
@@ -442,7 +449,7 @@ export function pickScene(text: string, ctx: { look: Look; prev?: Scene; topic?:
   if (share !== null && share > 0 && share < 100) return { scene: "bars", why: "a share of a whole", props: {
     title: cut(headline(text, 60), 60), parts: [{ label: cut(shareLabel(text, labelOf(text, "This share")), 40), value: `${share}%`, pct: share }, { label: "Everything else", value: `${Math.round((100 - share) * 10) / 10}%`, pct: 100 - share }] } };
   if (NEWS.test(text)) return { scene: "headline", why: "it made the news", props: {
-    headline: cut(headline(text, 70), 90), date: years[0] ? String(years[0]) : "", circle: cut(text.match(/\$?\d+(?:[.,]\d+)*(?:\s?(?:%|percent|million|billion|trillion))?/i)?.[0] ?? "", 40) } };
+    headline: cut(headline(text, 70), 90), date: years[0] ? String(years[0]) : "", circle: cut(groupHeadlineNumbers(text.match(/\$?\d+(?:[.,]\d+)*(?:\s?(?:%|percent|million|billion|trillion))?/i)?.[0] ?? ""), 40) } };
   // dates: a rail of the film's dated moments that travels to this one
   const dates = ctx.dates && ctx.dates.length >= 2 && ctx.dates.some((x) => years.includes(x.year)) ? ctx.dates : years.length >= 2 ? years.map((y) => ({ year: y, label: dateLabel(text, y) })).sort((a, b) => a.year - b.year) : [];
   if (years.length && dates.some((x) => x.year === years.at(-1))) {
@@ -475,7 +482,7 @@ export const DocShape = z.object({
   voice: z.string().regex(/^[a-z]{2}_[a-z]+$/).default("am_michael").describe("a local Kokoro voice: am_michael, am_adam, af_heart, af_bella, bm_george, bf_emma…"),
   speed: z.number().min(0.7).max(1.4).optional(), channel: z.string().max(20).optional().describe("channel name for the news bug and the closing card"),
   music: z.enum([...find.MUSIC_MOODS, "none"]).optional().describe("mood of the music bed (defaults to the look's)"), endCard: z.boolean().default(true),
-  broll: z.enum(["mix", "video", "stills"]).default("mix").describe("picture beats: archive film clips where found (video), every other one (mix), or still photos only (stills)"),
+  broll: z.enum(["mix", "video", "stills"]).default("mix").describe("use relevant archive clips where found (video), interleave them with still pictures (mix), or use still pictures only (stills)"),
 });
 export const DocArgs = DocShape.refine((a) => a.script?.trim() || a.beats?.length, "give a script or beats");
 export interface DocInput {
@@ -651,6 +658,18 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
   step("plan", `${beats.length} beats${named ? `, ${named} chapters` : ""}`);
   const plans = planFilm(beats, { look, title: a.title, channel: a.channel, mine: a.beats?.length ? a.beats : undefined, notes });
   const chapterOf: string[] = beats.map(() => "");
+  const beatYears = beats.map((b) => footageYears(b.sentence ?? b.text));
+  const allYears = [...new Set([...footageYears(a.title), ...beatYears.flat()])];
+  const filmYears = allYears.length && Math.max(...allYears) - Math.min(...allYears) <= 10 ? allYears : [];
+  for (const [k, at] of firstBeat.entries()) {
+    const end = at + beatsIn[k];
+    let context = footageYears(sections[k].title ?? "");
+    if (!context.length) context = beatYears.slice(at, end).find((y) => y.length) ?? filmYears;
+    for (let i = at; i < end; i++) {
+      if (beatYears[i].length) context = beatYears[i];
+      else beatYears[i] = context;
+    }
+  }
   for (let k = sections.length - 1; k >= 0; k--) {
     const at = firstBeat[k], title = sections[k].title;
     for (let i = at; i < at + beatsIn[k]; i++) chapterOf[i] = title ?? "";
@@ -660,6 +679,7 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
     beats.splice(at, 0, { text: title, start: t0 - LEAD, end: starts[at] - LEAD });
     starts.splice(at, 0, t0);
     chapterOf.splice(at, 0, title);
+    beatYears.splice(at, 0, []);
     plans.splice(at, 0, { scene: "title", props: { kicker: cut(`CHAPTER ${n}`, 24), title: cut(title, 120), subtitle: "" }, why: "chapter title" });
   }
   const cardAt = plans.flatMap((pl, i) => (pl.why === "chapter title" ? [i] : []));
@@ -695,22 +715,25 @@ export async function makeDocumentary(projectId: string, a: DocInput, o: { by?: 
     }
     return null;
   };
-  // moving footage for a picture beat ("mix": every other one) that a clip can cover; null means use a still
+  // moving footage for a picture beat that a clip can cover and clearly fits ("mix": never two in a row); null means a still
   const filmCache = new Map<string, find.FoundVideo[]>();
-  let pictureBeats = 0;
+  let lastFilm = -2;
+  const scriptText = lines.join(" ");
   const findFootage = async (i: number, q: PlannedBeat): Promise<{ assetId: string; tag: string } | null> => {
-    const mode = a.broll ?? "mix", dur = (i + 1 < beats.length ? starts[i + 1] : tEnd) - starts[i];
-    if (mode === "stills" || q.scene === "object" || q.imageAssetId || (mode === "mix" && pictureBeats++ % 2) || dur > find.CLIP_SEC - 0.2) return null;
-    for (const query of [...new Set([q.imageQuery, a.title].filter(Boolean))] as string[]) {
-      if (!filmCache.has(query)) filmCache.set(query, await find.findVideos(query, { limit: 4 }).then((r) => { notes.push(...r.skipped.map((s) => `video search: ${s}`)); return r.results; }).catch(() => []));
-      const words = query.toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !/^\d+s?$/.test(w));
-      for (const f of filmCache.get(query)!.filter((f) => !used.has(f.url) && (f.durationSec ?? find.CLIP_SEC) >= dur && !/cartoon|animated|animation/i.test(f.about ?? "")
-        // footage must match two of the search words (one, for a one-word search): a single shared word finds anything
-        && words.filter((w) => `${f.title} ${f.about ?? ""}`.toLowerCase().includes(w)).length >= Math.min(2, words.length))) {
+    const mode = a.broll ?? "mix", dur = (i + 1 < beats.length ? starts[i + 1] : tEnd) - starts[i], beat = beats[i].sentence ?? beats[i].text;
+    if (mode === "stills" || q.scene === "object" || q.imageAssetId || (mode === "mix" && lastFilm === i - 1) || dur > find.CLIP_SEC - 0.2) return null;
+    const years = beatYears[i];
+    if (years.length ? years.every((y) => y < 1890) : allYears.length) return null;
+    for (const query of find.footageQueries(a.title, beat, scriptText)) {
+      if (!filmCache.has(query)) filmCache.set(query, await find.findVideos(query, { limit: 6 }).then((r) => { notes.push(...r.skipped.map((s) => `video search: ${s}`)); return r.results; }).catch(() => []));
+      for (const f of filmCache.get(query)!.filter((f) => !used.has(f.url) && (f.durationSec ?? find.CLIP_SEC) >= dur && !find.footageFit(f, { topic: a.title, beat, years }))) {
         used.add(f.url);
         try {
           const r = await find.addFoundVideo(projectId, f, by);
-          if (r.durationSec >= dur) return { assetId: r.assetId, tag: `FILM · ${{ archive: "PRELINGER ARCHIVES", wikimedia: "WIKIMEDIA COMMONS", nasa: "NASA" }[f.source]}` };
+          if (r.durationSec >= dur) {
+            lastFilm = i;
+            return { assetId: r.assetId, tag: `FILM · ${{ archive: "PRELINGER ARCHIVES", wikimedia: "WIKIMEDIA COMMONS", nasa: "NASA" }[f.source]}` };
+          }
         } catch (e) { notes.push(`skipped a video: ${e instanceof Error ? e.message.slice(-200) : e}`); }
       }
     }

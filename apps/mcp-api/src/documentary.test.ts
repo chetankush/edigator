@@ -71,7 +71,9 @@ test("scene picking: numbers, shares, years, places, sourced figures and picture
 test("spelled-out numbers read as digits", () => {
   assert.equal(doc.spelled("a number between three hundred and eight fifty"), "a number between 300 and 850");
   assert.equal(doc.spelled("One in five Americans, at three cents a day."), "1 in 5 Americans, at $0.03 a day.");
-  assert.equal(doc.spelled("twenty-five percent and two million dollars"), "25 percent and $2000000");
+  assert.equal(doc.spelled("twenty-five percent and two million dollars"), "25 percent and $2,000,000");
+  assert.equal(doc.spelled("about three hundred thousand people in 1849, 4500 of them; 12345.5 and 250000"), "about 300,000 people in 1849, 4500 of them; 12345.5 and 250,000");
+  assert.equal(doc.headline(doc.spelled("Within a year, about three hundred thousand people rushed to California.")), "About 300,000 people rushed to California");
   assert.equal(doc.spelled("one number first, then seven thirty-nine"), "one number first, then 739");
   assert.equal(doc.spelled("$1 trillion in 1981"), "$1 trillion in 1981", "digits and scale words are left alone");
 });

@@ -137,6 +137,38 @@ test("video search: Prelinger items need a free licence on their own record; Com
   assert.equal((await find.findVideos("bank", { limit: 2 })).results.length, 2);
 });
 
+test("footage must clearly fit its beat: topic and beat words, and old enough for a historical beat", () => {
+  const o = { topic: "The California Gold Rush", years: [1848, 1855] };
+  const fit = (f: { title: string; about?: string; year?: number }, beat: string, years = o.years) => find.footageFit(f, { topic: o.topic, beat, years });
+  // what the first live build used, and why each one is now refused
+  assert.equal(fit({ title: "South Fork of the American River (27603657000)", about: "Rivers of California, kayaking", year: 2016 }, "They worked the rivers from dawn to dusk"), "filmed in 2016, too late for 1855");
+  assert.equal(fit({ title: "South Fork of the American River", about: "Rivers of California" }, "They worked the rivers from dawn to dusk"), "undated, for a historical beat");
+  assert.equal(fit({ title: "Astronomical Clock MVI 2994", about: "Clocks in Prague", year: 2008 }, "Within a year, about 300,000 people rushed to California"), "not about the film's topic");
+  assert.equal(fit({ title: "What happens with damaged U.S. dollars - VOA Connect", about: "Money", year: 2019 }, "But the real money went to the people selling to the miners"), "not about the film's topic");
+  assert.equal(fit({ title: "Gold Rush Daze (1939)", about: "Videos of cartoons", year: 1939 }, "Most of them were miners"), "generated or animated");
+  assert.equal(fit({ title: "Gold in California", about: "Panning for gold in a river", year: 1947 }, "Shopkeepers charged a dollar for a single egg"), "not about this beat");
+  // a 1940s Prelinger film about gold mining fits a miners beat: "miners" and "mining" share a stem
+  assert.equal(fit({ title: "Gold Mining in California", about: "Mining; history", year: 1949 }, "Most of them were miners with a pan, a shovel and a dream"), null);
+  assert.equal(fit({ title: "Gold Mining in California", about: "Mining" }, "Most of them were miners", []), null, "a modern topic needs no date");
+  assert.equal(fit({ title: "Crows and Sparrows (1949)", about: "Feature films of China", description: "a merchant sells gold", year: 1949 }, "In a gold rush, sell the shovels."), "fiction");
+  assert.equal(fit({ title: "Tennis lessons", about: "Tennis", description: "gold medal; banks of the river", year: 1946 }, "Banks sprang up to weigh the gold dust"), "not about this beat", "a beat word only in a long description is not enough");
+  assert.equal(fit({ title: "One Hundred Crowded Years (1941)", about: "Gold", year: 1941 }, "Within a year, about 300,000 people rushed to California"), "not about this beat", "number words never count");
+  assert.deepEqual(find.footageQueries("The California Gold Rush", "Most of them were miners with a pan, a shovel and a dream.", "Gold in California. The gold ran out. Gold rush towns."),
+    ["gold miners", "gold shovel", "The California Gold Rush"]);
+});
+
+test("burned-in subtitles and logos are found; plain footage passes", { timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "edigator-ovl-"));
+  const make = (name: string, extra: string) => { const out = join(dir, name); execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-t", "4", "-vf", `hue=s=0,gblur=sigma=6${extra}`, "-c:v", "libx264", "-pix_fmt", "yuv420p", out]); return out; };
+  // a subtitle line: dark band with dense white glyph strokes; a channel bug: a fixed high-contrast mark in a corner
+  const strokes = Array.from({ length: 40 }, (_, k) => `,drawbox=x=${120 + k * 10}:y=290:w=4:h=22:color=white:t=fill`).join("");
+  const plain = make("plain.mp4", ""), subs = make("subs.mp4", `,drawbox=x=100:y=284:w=440:h=34:color=black:t=fill${strokes}`);
+  const logo = make("logo.mp4", Array.from({ length: 6 }, (_, k) => `,drawbox=x=${560 + k * 10}:y=12:w=4:h=30:color=white:t=fill,drawbox=x=${565 + k * 10}:y=12:w=5:h=30:color=black:t=fill`).join(""));
+  assert.equal(await find.overlayIn(plain, 4), null);
+  assert.equal(await find.overlayIn(subs, 4), "text burned in");
+  assert.equal(await find.overlayIn(logo, 4), "a logo burned in");
+});
+
 test("a found video becomes a short, silent, moving, credited clip in the frame's shape; stills and wrong hosts are refused", { timeout: 120_000 }, async () => {
   const ops = await import("./ops.ts");
   const { probe } = await import("@editor/ingest");
